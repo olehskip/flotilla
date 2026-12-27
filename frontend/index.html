@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content"
+    />
+    <title>flotilla</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.json" crossorigin="use-credentials" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <meta name="theme-color" content="#1f5f8b" />
+    <script>
+      // The board, workspaces and UI state are read while the page's code loads (spec L5); the
+      // shared poll takes these first answers once, see src/api/prefetch.ts.
+      window.flotillaPrefetch = {};
+      for (const path of ['/api/board', '/api/workspaces', '/api/ui-state']) {
+        window.flotillaPrefetch[path] = fetch(path, {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        }).then(
+          (response) => (response.ok ? response.json() : null),
+          () => null,
+        );
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

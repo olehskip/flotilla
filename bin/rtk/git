@@ -1,0 +1,241 @@
+#!/bin/bash
+# flotilla-rtk-shim
+# flotilla's RTK git shim: routes safe direct `git status` and `git log`
+# invocations through `rtk git` and falls back verbatim to the real git on
+# all other subcommands, unsafe flags, pipes, redirects, scripts, nested
+# subprocesses, missing rtk, or rtk failure.
+# Builtins only: tests run it with a PATH that holds no coreutils.
+
+self=${BASH_SOURCE[0]}
+marker="# flotilla-rtk-shim"
+cmd="git"
+
+is_shim() {
+    local line k=0
+    [ "$1" -ef "$self" ] && return 0
+    while [ "$k" -lt 10 ] && IFS= read -r -n 256 line; do
+        [ "$line" = "$marker" ] && return 0
+        k=$((k + 1))
+    done 2>/dev/null < "$1"
+    return 1
+}
+
+real=""
+IFS=: read -r -a dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+    c="${d:-.}/$cmd"
+    [ -f "$c" ] && [ -x "$c" ] || continue
+    is_shim "$c" && continue
+    real=$c
+    break
+done
+if [ -z "$real" ]; then
+    echo "flotilla: no $cmd found on PATH besides $self" >&2
+    exit 127
+fi
+
+if [ -n "${FLOTILLA_RTK_SHIM:-}" ] || [ "${FLOTILLA_RTK_FILTER:-}" = "0" ]; then
+    exec "$real" "$@"
+fi
+
+rtk_bin=""
+if [ -n "${FLOTILLA_RTK_BIN+set}" ]; then
+    if [ -n "$FLOTILLA_RTK_BIN" ] && [ -f "$FLOTILLA_RTK_BIN" ] && [ -x "$FLOTILLA_RTK_BIN" ]; then
+        rtk_bin=$FLOTILLA_RTK_BIN
+    else
+        exec "$real" "$@"
+    fi
+else
+    for d in "${dirs[@]}"; do
+        c="${d:-.}/rtk"
+        if [ -f "$c" ] && [ -x "$c" ]; then
+            rtk_bin=$c
+            break
+        fi
+    done
+    [ -n "$rtk_bin" ] || exec "$real" "$@"
+fi
+
+[ -f /proc/self/fd/1 ] && exec "$real" "$@"
+[ /proc/self/fd/1 -ef /dev/null ] && exec "$real" "$@"
+[ -p /proc/self/fd/0 ] && exec "$real" "$@"
+[ -f /proc/self/fd/0 ] && exec "$real" "$@"
+
+is_shell_pid() {
+    local comm=""
+    IFS= read -r comm < "/proc/$1/comm" 2>/dev/null || return 1
+    case $comm in
+        bash|sh|dash|zsh) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+proc_ppid() {
+    local stat rest state ppid
+    reply=""
+    IFS= read -r stat < "/proc/$1/stat" 2>/dev/null || return 1
+    rest=${stat##*\) }
+    read -r state ppid _ <<< "$rest"
+    reply=$ppid
+}
+
+shell_is_dash_c() {
+    local arg idx=0 skip_next=0
+    while IFS= read -r -d '' arg; do
+        if [ "$idx" -gt 0 ]; then
+            if [ "$skip_next" -eq 1 ]; then
+                skip_next=0
+            else
+                case $arg in
+                    --|-|+) return 1 ;;
+                    --*) ;;
+                    -o|+o|-O|+O) skip_next=1 ;;
+                    -*c*) return 0 ;;
+                    -*|+*) ;;
+                    *) return 1 ;;
+                esac
+            fi
+        fi
+        idx=$((idx + 1))
+    done < "/proc/$1/cmdline" 2>/dev/null
+    return 1
+}
+
+is_agent_pid() {
+    local pid=$1 ppid="" init_comm=""
+    proc_ppid "$pid" || return 1
+    ppid=$reply
+    [ "$ppid" = "$runner_pid" ] && return 0
+    [ ! -d "/proc/$runner_pid" ] || return 1
+    [ "$pid" = "1" ] && [ "$ppid" = "0" ] && return 0
+    if [ "$ppid" = "1" ]; then
+        IFS= read -r init_comm < /proc/1/comm 2>/dev/null || return 1
+        [ "$init_comm" = "bwrap" ] && return 0
+    fi
+    return 1
+}
+
+runner_pid=${FLOTILLA_RUNNER_PID:-}
+if [ -n "$runner_pid" ] && [ "$PPID" = "$runner_pid" ]; then
+    exec "$real" "$@"
+fi
+
+if is_shell_pid "$PPID"; then
+    shell_is_dash_c "$PPID" || exec "$real" "$@"
+    [ /proc/self/fd/1 -ef "/proc/$PPID/fd/1" ] || exec "$real" "$@"
+    proc_ppid "$PPID" || exec "$real" "$@"
+    gppid=$reply
+    [ -n "$gppid" ] || exec "$real" "$@"
+    is_shell_pid "$gppid" && exec "$real" "$@"
+    if [ -n "$runner_pid" ]; then
+        is_agent_pid "$gppid" || exec "$real" "$@"
+    fi
+elif [ -n "$runner_pid" ]; then
+    is_agent_pid "$PPID" || exec "$real" "$@"
+fi
+
+args=("$@")
+n=${#args[@]}
+i=0
+while [ "$i" -lt "$n" ]; do
+    case ${args[i]} in
+        -C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)
+            i=$((i + 2)) ;;
+        -C?*|-c?*|--no-pager|--bare|--no-optional-locks|--no-replace-objects|\
+        --no-lazy-fetch|--literal-pathspecs|--glob-pathspecs|\
+        --noglob-pathspecs|--icase-pathspecs|--git-dir=*|--work-tree=*|\
+        --namespace=*|--super-prefix=*|--config-env=*|--exec-path=*)
+            i=$((i + 1)) ;;
+        -*) exec "$real" "$@" ;;
+        *) break ;;
+    esac
+done
+
+[ "$i" -lt "$n" ] || exec "$real" "$@"
+subcmd=${args[i]}
+i=$((i + 1))
+
+case $subcmd in
+    status)
+        while [ "$i" -lt "$n" ]; do
+            a=${args[i]}
+            case $a in
+                --) break ;;
+                --porcelain|--porcelain=*|--short|--null|--help|--version)
+                    exec "$real" "$@" ;;
+                --*) ;;
+                -?*)
+                    [[ ${a:1} == *[szh]* ]] && exec "$real" "$@" ;;
+            esac
+            i=$((i + 1))
+        done
+        ;;
+    log)
+        while [ "$i" -lt "$n" ]; do
+            a=${args[i]}
+            case $a in
+                --) break ;;
+                --format|--format=*|--pretty|--pretty=*|--tformat|--tformat=*|\
+                --patch|--raw|--numstat|--shortstat|--dirstat|--dirstat=*|\
+                --name-only|--name-status|--stat|--stat=*|--summary|\
+                --null|--graph|--decorate|--decorate=*|--help|--version)
+                    exec "$real" "$@" ;;
+                --*) ;;
+                -?*)
+                    [[ ${a:1} == *[puzh]* ]] && exec "$real" "$@" ;;
+            esac
+            i=$((i + 1))
+        done
+        ;;
+    *)
+        exec "$real" "$@"
+        ;;
+esac
+
+coproc ERR_DRAIN {
+    buf=""
+    chunk=""
+    while IFS= read -r -d '' chunk; do
+        buf+="$chunk"
+    done
+    buf+="$chunk"
+    printf '%s' "$buf"
+}
+exec {err_r}<&"${ERR_DRAIN[0]}" {err_w}>&"${ERR_DRAIN[1]}"
+exec {ERR_DRAIN[0]}<&- {ERR_DRAIN[1]}>&-
+err_pid=$ERR_DRAIN_PID
+
+exec {out_fd}< <(
+    exec 2>&"$err_w" {err_r}>&- {err_w}>&-
+    FLOTILLA_RTK_SHIM=1 exec "$rtk_bin" "$cmd" "$@"
+)
+rtk_pid=$!
+exec {err_w}>&-
+
+out=""
+chunk=""
+while IFS= read -r -d '' chunk <&"$out_fd"; do
+    out+="$chunk"
+done
+out+="$chunk"
+exec {out_fd}<&-
+
+rtk_rc=0
+wait "$rtk_pid" || rtk_rc=$?
+
+err=""
+chunk=""
+while IFS= read -r -d '' chunk <&"$err_r"; do
+    err+="$chunk"
+done
+err+="$chunk"
+exec {err_r}<&-
+wait "$err_pid" 2>/dev/null || true
+
+if [ "$rtk_rc" -eq 0 ]; then
+    [ -n "$out" ] && printf '%s' "$out"
+    [ -n "$err" ] && printf '%s' "$err" >&2
+    exit "$rtk_rc"
+fi
+
+exec "$real" "$@"

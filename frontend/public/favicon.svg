@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<style>.sea{fill:#1f5f8b}.sea2{fill:#3f8fc4}.foam{stroke:#9cc9e6}.flag{fill:#e0a43a}
+@media (prefers-color-scheme: dark){.sea{fill:#5aa9dd}.sea2{fill:#7cc0ea}.foam{stroke:#2f5f80}.flag{fill:#f0b955}}</style>
+<path class="sea" d="M4 38 H60 L53 50 H13 Z"/>
+<path class="sea2" d="M38 38 V24 H48 V38 Z"/>
+<circle class="flag" cx="43" cy="15" r="7"/>
+<path class="foam" d="M37 18 L19 31" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="3 3"/>
+<circle class="sea2" cx="16" cy="33" r="5"/>
+</svg>

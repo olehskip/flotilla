@@ -1,0 +1,36 @@
+[project]
+name = "flotilla"
+version = "0.1.0"
+description = "Agent sessions with a board (Claude Agent SDK, Antigravity ACP, Codex, OpenCode)"
+license = "AGPL-3.0-only"
+authors = [{ name = "Oleh Skip" }]
+requires-python = ">=3.13"
+dependencies = [
+    "claude-agent-sdk>=0.2.182",
+    "fastapi>=0.163.0",
+    "httpx2>=2.16.0",
+    "mcp>=2.3.0",
+    "pyjwt[crypto]>=2.15.1",
+    "uvicorn>=0.54.0",
+]
+
+[project.scripts]
+flotilla = "flotilla.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "hypothesis",
+    "pytest-xdist>=3.8.0",
+]
+
+[tool.pytest.ini_options]
+# Parallel by default; tests marked serial share one worker. -n 0 runs everything serially.
+addopts = "-n auto --dist loadgroup"
+markers = ["browser: runs a real browser or consumes a shared browser report"]
+# Only flotilla's own tests: sessions/ and trial/ hold other projects' checkouts.
+testpaths = ["tests"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

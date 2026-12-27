@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.hypothesis/
+.pytest_cache/
+/state/
+/sessions/
+/trial/
+/local/
+frontend/node_modules/
+frontend/dist/
+/graph.json
+.env
+.env.*
