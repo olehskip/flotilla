@@ -6,6 +6,7 @@ import os
 from datetime import datetime
 from urllib.parse import urlencode
 
+from conftest import wait_for
 from night_helpers import seed_events
 from test_review_artifacts import (
     LIMIT,
@@ -21,8 +22,15 @@ from test_review_artifacts import (
 
 def boot(flotilla, directory, *sessions, **environment):
     """Start scratch serve with optional absolute-root settings."""
-    seed_events(flotilla, [session_event("writer", directory), *sessions])
+    seeded = [session_event("writer", directory), *sessions]
+    seed_events(flotilla, seeded)
     flotilla.start_server(**environment)
+    names = {s["name"] for s in seeded if s.get("type") == "session_new"}
+    assert wait_for(
+        lambda: names
+        <= {e.get("name") for e in flotilla.events() if e.get("type") == "session_state"},
+        timeout=10,
+    )
 
 
 def read(flotilla, file, content, *, name="writer", path=None):
