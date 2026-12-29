@@ -97,6 +97,7 @@ class UsageCounter:
         self.slowest: list[tuple[int, str, str]] = []
         self.last_usage: tuple[str, dict] | None = None
         self.reported_context: dict | None = None
+        self.charges: dict[str, float | None] = {}
 
     def add(self, record: dict) -> None:
         """Count one transcript record; only user and assistant records count, synthetic assistant ones not."""
@@ -217,6 +218,12 @@ class UsageCounter:
             tokens,
             day,
         ]
+        if "rates" in usage:
+            self.charges[message_id] = cost(
+                model, dict(zip(TOKEN_FIELDS, tokens)), usage["rates"]
+            )
+        else:
+            self.charges.pop(message_id, None)
         if usage.get("cache_read_input_tokens") is None and (
             inputs := sum(tokens) - tokens[1]
         ):
@@ -230,7 +237,16 @@ class UsageCounter:
 
     def result(self) -> UsageTotals:
         """Return the usage of what was counted so far, as transcript_usage does."""
-        by_model = _priced_models(self.by_model)
+        charges: dict[str, list[float | None]] = {}
+        unrated: dict[str, list[int]] = {}
+        for message_id, (_, _, model, tokens, _) in self.messages.items():
+            if message_id in self.charges:
+                charges.setdefault(model, []).append(self.charges[message_id])
+            else:
+                counts = unrated.setdefault(model, [0] * len(TOKEN_FIELDS))
+                for i, count in enumerate(tokens):
+                    counts[i] += count
+        by_model = _priced_models(self.by_model, charges, unrated)
         wall_ms = self.last_ms - self.first_ms if self.first_ms is not None else 0
         result = {
             "wall_s": wall_ms / 1000,
@@ -252,11 +268,27 @@ class UsageCounter:
 
     def by_day(self) -> dict:
         """Return time, tokens and cost per UTC day: model time and tokens on the day a message started, tool time on the day a call started."""
+        charges: dict[str, dict[str, list[float | None]]] = {}
+        unrated: dict[str, dict[str, list[int]]] = {}
+        for message_id, (_, _, model, tokens, day) in self.messages.items():
+            if message_id in self.charges:
+                charges.setdefault(day, {}).setdefault(model, []).append(
+                    self.charges[message_id]
+                )
+            else:
+                counts = unrated.setdefault(day, {}).setdefault(
+                    model, [0] * len(TOKEN_FIELDS)
+                )
+                for i, count in enumerate(tokens):
+                    counts[i] += count
         models = {day: {} for day in self.days}
         for (day, model), counts in self.day_tokens.items():
             models.setdefault(day, {})[model] = counts
         return {
-            day: _summary(*self.days.get(day, (0, 0)), _priced_models(models[day]))
+            day: _summary(
+                *self.days.get(day, (0, 0)),
+                _priced_models(models[day], charges.get(day, {}), unrated.get(day, {})),
+            )
             for day in sorted(models)
         }
 
@@ -269,12 +301,18 @@ class UsageCounter:
         )
 
 
-def _priced_models(counts_by_model):
+def _priced_models(counts_by_model, charges, unrated):
     """Price each model once for the selected period."""
     result = {}
     for model, counts in counts_by_model.items():
         tokens = dict(zip(TOKEN_FIELDS, counts))
-        result[model] = {**tokens, "cost_usd": cost(model, tokens)}
+        parts = list(charges.get(model, ()))
+        if model in unrated:
+            unrated_tokens = dict(zip(TOKEN_FIELDS, unrated[model]))
+            if any(unrated_tokens.values()) or not parts:
+                parts.append(cost(model, unrated_tokens))
+        price = total_cost(parts) if parts else cost(model, tokens)
+        result[model] = {**tokens, "cost_usd": price}
     return result
 
 
@@ -299,6 +337,8 @@ def merged(counters: list["UsageCounter"]) -> UsageCounter:
         for message_id, known in counter.messages.items():
             if message_id not in total.messages:
                 total.messages[message_id] = known
+                if message_id in counter.charges:
+                    total.charges[message_id] = counter.charges[message_id]
                 if message_id in counter.unmeasured:
                     total.unmeasured[message_id] = counter.unmeasured[message_id]
                 total.message_hours[message_id] = counter.message_hours[message_id]

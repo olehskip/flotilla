@@ -41,6 +41,7 @@ export function AlertCard({
   compact,
   status = 'full',
   title = model.alertTitle(alert),
+  showNewBadge = false,
 }: {
   alert: model.UserAlert;
   open?: (background?: boolean) => void;
@@ -51,6 +52,7 @@ export function AlertCard({
   status?: 'full' | 'resolved' | 'none';
   compact?: boolean;
   title?: string;
+  showNewBadge?: boolean;
 }) {
   const { kind, data, seen, session, resolved } = alert;
   const tag = <Tag color={model.alertColor(alert)}>{title}</Tag>;
@@ -82,7 +84,7 @@ export function AlertCard({
           {time(dismissed)}
         </>
       )}
-      {bell && !seen && !dismissed && <Badge status="error" text="new" />}
+      {(bell || showNewBadge) && !seen && !dismissed && <Badge status="error" text="new" />}
       {!inline &&
         status !== 'none' &&
         !dismissed &&
@@ -107,7 +109,14 @@ export function AlertCard({
   if (!open)
     return (
       <Flex vertical gap={12}>
-        {header}
+        {action ? (
+          <Flex gap={8} align="center" justify="space-between" wrap>
+            {header}
+            {action}
+          </Flex>
+        ) : (
+          header
+        )}
         {children}
       </Flex>
     );

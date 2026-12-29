@@ -147,7 +147,14 @@ function IntruderView({ alert }: { alert: model.UserAlert }) {
   );
 }
 
-type Context = { alert: model.UserAlert; session: Session | null; sessions: ReadonlySet<string> };
+export type AlertViewProps = {
+  alert: model.UserAlert;
+  session: Session | null;
+  sessions: ReadonlySet<string>;
+  action?: React.ReactNode;
+  inlineCard?: boolean;
+};
+type Context = AlertViewProps;
 const runName = ({ run_name, run_id }: model.UserAlert['data']) => (
   <Flex gap={8} align="center" wrap>
     {run_name && <span>{run_name}</span>}
@@ -155,13 +162,15 @@ const runName = ({ run_name, run_id }: model.UserAlert['data']) => (
   </Flex>
 );
 
-function RunAlertView({ alert }: Context) {
+function RunAlertView({ alert, action, inlineCard }: Context) {
   const { data } = alert;
   const state = data.state ? <RunStateTag state={data.state} /> : null;
   return (
     <AlertCard
       alert={alert}
       status={model.alertSpec(alert).status}
+      action={action}
+      showNewBadge={inlineCard}
       extra={
         <>
           {state}
@@ -180,7 +189,7 @@ function RunAlertView({ alert }: Context) {
   );
 }
 
-function OomKillAlertView({ alert, sessions }: Context) {
+function OomKillAlertView({ alert, sessions, action, inlineCard }: Context) {
   const { data, session } = alert;
   const { host, kind, comm, pid, container, image, command } = data;
   const { rss_bytes, rss_mb, source, cgroup, inferred, count, finished_at } = data;
@@ -204,6 +213,8 @@ function OomKillAlertView({ alert, sessions }: Context) {
     <AlertCard
       alert={alert}
       status={model.alertSpec(alert).status}
+      action={action}
+      showNewBadge={inlineCard}
       source={session ? owner : <span className="pk-text-secondary">{owner}</span>}
     >
       {details({
@@ -223,10 +234,15 @@ function OomKillAlertView({ alert, sessions }: Context) {
   );
 }
 
-function GuardrailAlertView({ alert, sessions }: Context) {
+function GuardrailAlertView({ alert, sessions, action, inlineCard }: Context) {
   const { rule, mode, tool, target, target_session: to, reason, command } = alert.data;
   return (
-    <AlertCard alert={alert} status={model.alertSpec(alert).status}>
+    <AlertCard
+      alert={alert}
+      status={model.alertSpec(alert).status}
+      action={action}
+      showNewBadge={inlineCard}
+    >
       {details({
         Rule: mono(rule || null),
         Mode: orEmpty(mode),
@@ -241,7 +257,7 @@ function GuardrailAlertView({ alert, sessions }: Context) {
   );
 }
 
-function ProviderIncidentView({ alert, sessions }: Context) {
+function ProviderIncidentView({ alert, sessions, action, inlineCard }: Context) {
   const confirm = useConfirmAction();
   const { refreshAlerts } = useNotify();
   const { refresh: refreshBoard } = useBoard();
@@ -255,7 +271,7 @@ function ProviderIncidentView({ alert, sessions }: Context) {
     affected_sessions: affected = [],
   } = alert.data;
   const key = `provider-recover:${id}`;
-  return (
+  const body = (
     <Flex vertical gap={12}>
       {details({
         'Account scope': <span className="pk-break">{scope}</span>,
@@ -307,12 +323,18 @@ function ProviderIncidentView({ alert, sessions }: Context) {
       )}
     </Flex>
   );
+  if (!inlineCard) return body;
+  return (
+    <AlertCard alert={alert} status="none" action={action} showNewBadge>
+      {body}
+    </AlertCard>
+  );
 }
 
-/** Resolved and cancelled questions show their outcome in AlertCard instead of a form. */
+/** Resolved, dismissed, and cancelled questions show their outcome in AlertCard instead of a form. */
 function questionForm({ alert, session }: Context, onDone: () => Promise<unknown>) {
   const { data, questions, resolved, session: name } = alert;
-  if (!name || resolved || !questions.length) return null;
+  if (!name || resolved || data.dismissed_ts || !questions.length) return null;
   const questionId = data.question_id;
   const driverId = data.driver_question_id ?? data.tool_use_id;
   if (!questionId && !(driverId && session && can(session, 'questions') && session.running))
@@ -352,12 +374,20 @@ export function inlineAlert(alert: model.UserAlert) {
   return inline && <IntruderView alert={alert} />;
 }
 
-function AlertView(ctx: Context) {
-  const { alert } = ctx;
+export function AlertView(ctx: AlertViewProps) {
+  const { alert, action, inlineCard } = ctx;
   const { kind, data } = alert;
   const { refreshAlerts } = useNotify();
   const spec = model.alertSpec(alert);
-  if (spec.inline) return inlineAlert(alert);
+  if (spec.inline) {
+    const body = inlineAlert(alert);
+    if (!inlineCard) return body;
+    return (
+      <AlertCard alert={alert} status="none" action={action} showNewBadge>
+        {body}
+      </AlertCard>
+    );
+  }
   const View = views[kind];
   if (View) return <View {...ctx} />;
   const request = model.secretRequestFromAlert(alert);
@@ -367,13 +397,15 @@ function AlertView(ctx: Context) {
     questionForm(ctx, refreshAlerts)
   ) : null;
   const simple = !!form || spec.status === 'none';
-  const title = model.alertTitle(alert, true);
+  const title = model.alertTitle(alert, !inlineCard);
   const note = model.escalation(alert);
   return (
     <AlertCard
       alert={alert}
       status={simple ? 'none' : 'full'}
       title={kind === 'secret_request' && !request ? 'SECRET REQUEST' : title}
+      action={action}
+      showNewBadge={inlineCard}
     >
       {form ?? (
         <>

@@ -18,12 +18,14 @@ type Draft = Omit<Required<NewSession>, 'dir' | 'effort'> & {
   dir: string | null;
   effort: api.Effort | null;
 };
-const supportsEffort = (driver: Driver) => driver === 'claude' || driver === 'codex';
-const defaultModel = (driver: Driver) => (driver === 'claude' ? 'opus' : '');
+const defaultModels: Partial<Record<Driver, string>> = { claude: 'opus' };
+const defaultModel = (driver: Driver) => defaultModels[driver] ?? '';
 const options = <T extends string>(values: readonly T[]) =>
   values.map((value) => ({ value, label: value }));
-const trialDir: string = import.meta.env.VITE_FLOTILLA_OPENCODE_TRIAL_DIR || '';
-const folder = ({ dir, driver }: Draft) => dir ?? (driver === 'opencode' ? trialDir : '');
+const defaultDirs: Partial<Record<Driver, string>> = {
+  opencode: import.meta.env.VITE_FLOTILLA_OPENCODE_TRIAL_DIR,
+};
+const folder = ({ dir, driver }: Draft) => dir ?? defaultDirs[driver] ?? '';
 const rowName = (draft: Draft) => draft.name.trim();
 let nextDraftId = 1;
 const emptyDraft = (): Draft => ({
@@ -41,11 +43,11 @@ const emptyDraft = (): Draft => ({
   speaks_to: [],
 });
 
-function toRequest(draft: Draft): NewSession {
+function toRequest(draft: Draft, capabilities?: api.Capabilities): NewSession {
   const { driver, role, speaks_to, effort, task, summary } = draft;
   const row: NewSession = { name: rowName(draft), driver, role, speaks_to };
-  if (driver !== 'opencode' && draft.model.trim()) row.model = draft.model.trim();
-  if (effort && supportsEffort(driver)) row.effort = effort;
+  if (capabilities?.set_model && draft.model.trim()) row.model = draft.model.trim();
+  if (effort && capabilities?.set_effort) row.effort = effort;
   const dir = folder(draft).trim();
   if (dir) row.dir = dir;
   if (draft.repo.trim()) {
@@ -65,7 +67,7 @@ type Props = {
   refreshBoard: () => Promise<unknown>;
   driverModels?: Board['driver_models'];
   defaultEfforts?: Board['default_efforts'];
-  supportsOpenCode?: boolean;
+  driverCapabilities: NonNullable<Board['driver_capabilities']>;
 };
 export function NewSessionsDialog(props: Props) {
   const { open, onClose, sessions, workspaces, refreshBoard } = props;
@@ -79,8 +81,11 @@ export function NewSessionsDialog(props: Props) {
   const count = drafts.length;
   const knownNames = (rows: Draft[]) => new Set([...sessions, ...rows.map(rowName)]);
   const names = [...knownNames(drafts)].sort();
-  const drivers: { value: Driver; label: string }[] = options(api.DRIVERS);
-  if (props.supportsOpenCode) drivers.push({ value: 'opencode', label: 'OpenCode' });
+  const capabilities = props.driverCapabilities;
+  const drivers = api.DRIVERS.filter((driver) => capabilities[driver]).map((value) => ({
+    value,
+    label: api.driverName(value),
+  }));
 
   function update(id: number, patch?: Partial<Draft>) {
     if (patch) act.clearError(key);
@@ -98,7 +103,10 @@ export function NewSessionsDialog(props: Props) {
   }
 
   async function start(signal: AbortSignal) {
-    const reply = await api.createSessions(drafts.map(toRequest), signal);
+    const reply = await api.createSessions(
+      drafts.map((draft) => toRequest(draft, capabilities[draft.driver])),
+      signal,
+    );
     const started = new Set(reply.filter((row) => row.ok).map((row) => row.name));
     setResults(reply);
     setDrafts((current) => current.filter((row) => !started.has(rowName(row))));
@@ -131,7 +139,11 @@ export function NewSessionsDialog(props: Props) {
     const peers = names.filter((peer) => peer && peer !== name);
     const edit = (patch: Partial<Draft>) => update(draft.id, patch);
     const changeDriver = (driver: Driver) =>
-      edit({ driver, model: defaultModel(driver), effort: supportsEffort(driver) ? effort : null });
+      edit({
+        driver,
+        model: defaultModel(driver),
+        effort: capabilities[driver]?.set_effort ? effort : null,
+      });
     const id = (field: string) => `new-session-${draft.id}-${field}`;
 
     const item = (
@@ -183,7 +195,7 @@ export function NewSessionsDialog(props: Props) {
       <UI.Select id={id('driver')} value={driver} options={drivers} onChange={changeDriver} />
     );
     const roleSelect = <UI.Select {...select('role')} options={options(api.ROLES)} />;
-    const modelInput = driver !== 'opencode' && (
+    const modelInput = capabilities[driver]?.set_model && (
       <UI.AutoComplete
         {...select('model')}
         placeholder={defaultModel(driver) || 'default'}
@@ -191,7 +203,7 @@ export function NewSessionsDialog(props: Props) {
         popupMatchSelectWidth={false}
       />
     );
-    const effortSelect = supportsEffort(driver) && (
+    const effortSelect = capabilities[driver]?.set_effort && (
       <UI.Select<api.Effort>
         id={id('effort')}
         allowClear
@@ -273,11 +285,10 @@ export function NewSessionsDialog(props: Props) {
           <>
             <p>
               Each row starts a session on its runner with the speaking contract, in order. OpenCode
-              uses its configured model and permissions. The other agents run with permissions
-              skipped and use the account&apos;s model credits. A row with a git repo first creates
-              the worktree and the branch <span className="pk-mono">flotilla/&lt;name&gt;</span> in
-              that repo. The graph.json edges of every row are added before the first session
-              starts.
+              uses its configured permissions. The other agents run with permissions skipped and use
+              the account&apos;s model credits. A row with a git repo first creates the worktree and
+              the branch <span className="pk-mono">flotilla/&lt;name&gt;</span> in that repo. The
+              graph.json edges of every row are added before the first session starts.
             </p>
             {results.map((result) => (
               <UI.Alert

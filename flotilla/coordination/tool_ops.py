@@ -90,6 +90,7 @@ _PUBLIC_ERRORS = {
         (
             "messages",
             "ask_user",
+            "dismiss_question",
             "alert_user",
             "report_flotilla_bug",
             "request_secret",
@@ -128,6 +129,8 @@ async def answer_tool(server: Server, name: str, request: dict) -> tuple[int, st
             return 2, "unknown delegate"
         if tool == "ask_user":
             return 2, DELEGATE_QUESTION_REFUSAL
+        if tool == "dismiss_question":
+            return 2, "delegates cannot dismiss questions"
         if tool in DELEGATE_CONTROL_TOOLS:
             return 2, "delegates cannot start, resume, or stop delegates"
     if tool in MANAGER_TOOLS and session["role"] != "manager":
@@ -136,7 +139,11 @@ async def answer_tool(server: Server, name: str, request: dict) -> tuple[int, st
         from flotilla.coordination import manager_actions
 
         if delegate is not None:
-            actions = {"start_session": "start sessions", "set_pair": "edit peers"}
+            actions = {
+                "start_session": "start sessions",
+                "set_pair": "edit peers",
+                "forget_session": "forget sessions",
+            }
             return 2, f"delegates cannot {actions.get(tool, 'control sessions')}"
         try:
             return 0, json.dumps(
@@ -193,6 +200,9 @@ async def answer_tool(server: Server, name: str, request: dict) -> tuple[int, st
         "ask_user": lambda: questions.ask_or_route(
             server, name, args["question"], args["options"], args["multi"]
         ),
+        "dismiss_question": lambda: questions.dismiss_by_session(
+            server, name, args.get("id"), args.get("reason")
+        ),
         "report_flotilla_bug": lambda: bug_reports.report(server, name, args),
         "alert_user": lambda: {"id": questions.alert(server, name, args["text"])},
         "request_secret": lambda: _secret(server, name, delegate, args),
@@ -210,7 +220,11 @@ async def answer_tool(server: Server, name: str, request: dict) -> tuple[int, st
         operations[tool] = lambda: call_worktree(server, session, delegate, tool, args)
     if tool not in operations:
         return 2, unknown_tool(tool)
-    lock = server.lock if tool in ("unwatch", "untrack_run") else nullcontext()
+    lock = (
+        server.lock
+        if tool in ("dismiss_question", "unwatch", "untrack_run")
+        else nullcontext()
+    )
     try:
         async with lock:
             result = operations[tool]()

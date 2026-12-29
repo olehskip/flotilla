@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import signal
+import sys
 import time
 from abc import ABC, abstractmethod
 from collections import deque
@@ -118,6 +119,16 @@ def format_delegate_answer_with_status(answer: str, status_note: str) -> str:
     if answer and status_note:
         return f"{answer}\n\n[Latest status: {status_note}]"
     return answer or status_note
+
+
+def delegate_tokens(usage: dict) -> dict:
+    """Combine cache write durations for the delegate result schema."""
+    tokens = {key: usage[key] for key in ("input", "output", "cache_read")}
+    tokens.update(
+        cache_write=usage["cache_write_5m"] + usage["cache_write_1h"],
+        total=sum(usage.values()),
+    )
+    return tokens
 
 
 def delegate_timeout(seconds: float) -> tuple[str, str]:
@@ -805,6 +816,7 @@ class NormalizedDriver(Driver):
         fields = {"content": content}
         if role == "assistant":
             fields["id"] = item_id or uuid4().hex
+            fields["model"] = self.model
         append_record(self._transcript, transcript_record(role, ts, fields))
 
     def _publish(self, block: dict, message: dict, item_id: str | None = None) -> None:
@@ -912,6 +924,16 @@ def peer_block(text: str, meta: dict) -> str:
 def forward_block(agent_id: str, text: str) -> str:
     """Return the query that asks the session to pass the text on to its subagent with SendMessage (the contract says how)."""
     return f'<flotilla-forward to="{agent_id}">{text}</flotilla-forward>'
+
+
+def acp_board_server(role: str, env: list[dict]) -> dict:
+    """Describe the board's stdio server for ACP clients."""
+    return {
+        "name": "flotilla",
+        "command": sys.executable,
+        "args": ["-P", "-m", "flotilla", "mcp-tools", "--role", role],
+        "env": env,
+    }
 
 
 def prompt_blocks(text: str, images: list[tuple[str, bytes]], image_block=None):

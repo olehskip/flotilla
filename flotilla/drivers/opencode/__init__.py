@@ -15,6 +15,7 @@ from typing import ClassVar
 from flotilla.coordination.alerts import normalize_permission_options
 from flotilla.drivers import base as shared
 from flotilla.drivers.antigravity import _AcpTransport
+from flotilla.drivers.antigravity.acp import _prompt_blocks
 from flotilla.drivers.base import (
     AcpResponseError,
     DriverError,
@@ -24,6 +25,16 @@ from flotilla.drivers.base import (
 )
 from flotilla.lifecycle import codebase_memory
 from flotilla.safety.guardrails import request_guardrail_check
+from flotilla.usage.usage import TOKEN_FIELDS
+
+from .delegates import _Delegates
+from .models import _Models
+from .snapshots import _Snapshots
+
+IDENTITY = (
+    "You are a neutral coding agent inside Flotilla. Do not brand yourself "
+    "as OpenCode unless explicitly asked about the underlying CLI."
+)
 
 
 @dataclass
@@ -37,26 +48,48 @@ class _ToolCall:
     published: bool = False
 
 
-class OpenCodeDriver(_AcpTransport, NormalizedDriver):
+class OpenCodeDriver(_Delegates, _Snapshots, _Models, _AcpTransport, NormalizedDriver):
     """Run an OpenCode coding session over ACP."""
 
     name = "opencode"
     DISPLAY_NAME = "OpenCode"
     PROCESS_NAMES = ("opencode",)
+    DELEGATE_SUPPORTED = True
     CAPABILITIES: ClassVar[dict[str, bool]] = {
         "streaming": True,
         "questions": True,
         "interrupt": True,
+        "peer_input": True,
+        "images": True,
+        "thinking": True,
+        "delegates": True,
+        "set_model": True,
+        "snapshots": True,
+        "compact_clear": True,
+        "fork": True,
     }
 
     @classmethod
     def resume_metadata(cls, session_id: str, model: str | None) -> dict:
-        return {"acp_session_id": session_id}
+        return {"acp_session_id": session_id, "model": model}
 
-    def __init__(self, emit: Callable[[dict], None]):
+    @classmethod
+    def delegate_acp_id(cls, native_id: str | None) -> str | None:
+        """Expose the native delegate conversation to follow-up requests."""
+        return native_id
+
+    def __init__(self, emit: Callable[[dict], None], **options):
         _AcpTransport.__init__(self)
-        NormalizedDriver.__init__(self, emit)
-        self._inputs: deque[str] = deque()
+        NormalizedDriver.__init__(self, emit, **options)
+        self._block = "text"
+        self._usage_tokens = dict.fromkeys(TOKEN_FIELDS, 0)
+        self._usage_cost = 0.0
+        self._context = None
+        self._catalog_task = None
+        self._catalog = {}
+        self._metadata = {}
+        self._metadata_path = None
+        self._inputs: deque[tuple[str, list]] = deque()
         self._turn_task: asyncio.Task | None = None
         self._active = self._interrupted = False
         self._permission_checks: dict[object, object] = {}
@@ -68,24 +101,81 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
 
     async def start(self, config: SessionConfig) -> None:
         self.config = config
-        directory = config.serve_socket.parent / "opencode"
-        self._transcript = directory / f"{config.session_id}.jsonl"
-        metadata = self._transcript.with_suffix(".json")
         self._stopping = False
         cli = shutil.which("opencode")
         if cli is None:
             raise DriverError("OpenCode executable is not on PATH")
         cwd = str(Path(config.cwd).resolve())
-        native_id = None
-        stage = "start the OpenCode ACP process"
+        stage = "read the saved OpenCode session ID"
         try:
-            if config.resume:
-                stage = "read the saved OpenCode session ID"
-                native_id = json.loads(metadata.read_text())["acp_session_id"]
-                if not isinstance(native_id, str) or not native_id:
-                    raise ValueError
+            env = dict(os.environ)
+            board_env = {}
+            saved = {}
+            if self.policy.interactive:
+                directory = config.serve_socket.parent / self.name
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                self._transcript = directory / f"{config.session_id}.jsonl"
+                self._metadata_path = self._transcript.with_suffix(".json")
+                if config.resume:
+                    saved = json.loads(self._metadata_path.read_text())
+                appendix, digest = config.read_appendix()
+                command = codebase_memory.resolve_command(config)
+            else:
+                self._transcript = self.transcript_path
+                shared.delegate_environment(env, config.session_id, self.worktree_env)
+                board_env["FLOTILLA_DELEGATE"] = config.session_id
+                saved = {"acp_session_id": self.native_session_id}
+                command = (
+                    codebase_memory.binary_path() if config.codebase_memory else None
+                )
+                appendix = codebase_memory.delegate_prompt(
+                    self.system_prompt, command, cwd=cwd
+                )
+                digest = None
+            servers = []
+            if config.flotilla_id and not config.handoff:
+                board_env["FLOTILLA_ID"] = config.flotilla_id
+                board_env["FLOTILLA_HOME"] = str(config.serve_socket.parent.parent)
+                servers.append(
+                    shared.acp_board_server(
+                        config.role,
+                        [{"name": k, "value": v} for k, v in board_env.items()],
+                    )
+                )
+            if command:
+                servers.append(codebase_memory.acp_mcp_config(command))
+            native_id = saved.get("fork_from") or saved.get("acp_session_id")
+            if config.resume and not shared.stripped(native_id):
+                raise ValueError
+            self._metadata = dict(saved)
+            had_instructions = saved.get("append_sha256") is not None
+            changed = (
+                config.resume
+                and digest is not None
+                and digest != saved.get("append_sha256")
+            )
+            self._instructions = None
+            if not config.handoff and (
+                not config.resume or changed or saved.get("instructions_pending")
+            ):
+                prefix = (
+                    f"{IDENTITY}\n{shared.UPDATED_INSTRUCTIONS}"
+                    if changed and (saved.get("child") or had_instructions)
+                    else IDENTITY
+                )
+                self._instructions = f"{prefix}\n\n{appendix}" if appendix else prefix
+                self._metadata.update(instructions_pending=True, append_sha256=digest)
+            self._set_launch(
+                "session/prompt",
+                self._instructions,
+                (server["name"] for server in servers),
+            )
             self._stderr_lines.clear()
-            await self._spawn_stdio([cli, "acp"], cwd)
+            stage = "start the OpenCode ACP process"
+            await self._spawn_stdio([cli, "acp"], cwd, env)
+            self._catalog_task = asyncio.create_task(self._load_catalog(cli, cwd))
+            self.model = None
+            self._has_options = False
             stage = "initialize OpenCode ACP"
             async with asyncio.timeout(15):
                 initialized = await self._rpc(
@@ -96,35 +186,46 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
                         "clientInfo": {"name": "Flotilla", "version": "0.1.0"},
                     },
                 )
-                cbm_cmd = codebase_memory.resolve_command(config)
-                mcp_servers = (
-                    [codebase_memory.acp_mcp_config(cbm_cmd)] if cbm_cmd else []
-                )
-                params = {"cwd": cwd, "mcpServers": mcp_servers}
-                if native_id is not None:
+                params = {"cwd": cwd, "mcpServers": servers}
+                method = "session/new"
+                if config.resume:
                     stage = "resume the saved OpenCode session"
+                    params["sessionId"] = native_id
                     caps = initialized.get("agentCapabilities") or {}
                     methods = caps.get("sessionCapabilities") or {}
                     method = "session/resume" if "resume" in methods else "session/load"
-                    await self._rpc(method, {**params, "sessionId": native_id})
-                else:
-                    stage = "open a new OpenCode session"
-                    result = await self._rpc("session/new", params)
-                    native_id = result.get("sessionId")
-                    if not isinstance(native_id, str) or not native_id:
+                    if saved.get("fork_from"):
+                        method = "session/fork"
+                    else:
+                        self._acp_session_id = native_id
+                result = await self._rpc(method, params) or {}
+                if method in ("session/new", "session/fork"):
+                    new_id = result.get("sessionId")
+                    if not shared.stripped(new_id) or new_id == native_id:
                         raise ValueError
-            if not config.resume:
-                stage = "save the OpenCode session ID"
-                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-                temporary = metadata.with_suffix(".tmp")
-                temporary.write_text(json.dumps({"acp_session_id": native_id}))
-                temporary.replace(metadata)
-            self._set_launch("none", None, (server["name"] for server in mcp_servers))
-            self._acp_session_id = native_id
+                    native_id = new_id
+                self._acp_session_id = native_id
+                self._metadata.pop("fork_from", None)
+                self._metadata.pop("child", None)
+                self._metadata["acp_session_id"] = native_id
+                self._read_options(result)
+                target = config.model or saved.get("model")
+                if target and target != self.model:
+                    stage = "select the OpenCode model"
+                    await self.set_model(target)
+                self._save_metadata()
         except asyncio.CancelledError:
             await self.stop()
             raise
-        except (DriverError, OSError, TypeError, ValueError, KeyError, AttributeError):
+        except (
+            DriverError,
+            OSError,
+            TimeoutError,
+            TypeError,
+            ValueError,
+            KeyError,
+            AttributeError,
+        ):
             await self.stop()
             raise DriverError(f"Could not {stage}. Check the OpenCode setup.") from None
         self._status("idle")
@@ -135,12 +236,14 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
     async def send_with_ref(
         self, text: str, images: list[tuple[str, bytes]], ref: str | None
     ) -> None:
-        if images:
-            raise DriverError("OpenCode sessions accept text only in Flotilla")
+        self._enqueue(text, images, "user", ref)
+
+    def _enqueue(self, text, images, kind, ref):
+        """Keep ACP turns and board delivery receipts in the same order."""
         if not self._acp_session_id or self._stopping or self._proc is None:
             raise DriverError("OpenCode is not running")
-        self._inputs.append(text)
-        self._queued_inputs.append({"kind": "user", "ref": ref})
+        self._inputs.append((text, images))
+        self._queued_inputs.append({"kind": kind, "ref": ref})
         if self._turn_task is None:
             self._turn_task = asyncio.create_task(self._run_inputs())
             self._status("model")
@@ -148,7 +251,13 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
             self._emit_input_queue()
 
     async def peer(self, text: str, meta: dict) -> None:
-        raise DriverError("OpenCode does not accept Flotilla peer messages")
+        peer = "from" in meta and "id" in meta
+        self._enqueue(
+            shared.peer_block(text, meta),
+            [],
+            "peer" if peer else "alert",
+            meta["id"] if peer else None,
+        )
 
     def drain_queued_inputs(self) -> list[dict]:
         self._inputs.clear()
@@ -162,53 +271,71 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
         """Send each prompt only after the previous ACP request has finished."""
         try:
             while self._inputs and not self._stopping and self._proc is not None:
-                text = self._inputs.popleft()
+                text, images = self._inputs.popleft()
                 self._input_started()
                 self._active, self._interrupted = True, False
                 self._status("model")
                 try:
-                    self._publish(*shared.text_block("user", text))
-                    result = await self._prompt_text(self._acp_session_id, text)
-                    if isinstance(result, dict):
-                        if result.get("stopReason") == "refusal":
-                            raise DriverError("refusal")
-                        if error := result.get("error"):
-                            detail = (
-                                error.get("message")
-                                if isinstance(error, dict)
-                                else error
-                            )
-                            raise AcpResponseError(str(detail or error))
+                    await self._prompt(text, images)
                     self.finish_startup_input()
                 except (DriverError, OSError) as exc:
                     if not self._interrupted and not self._stopping and self._proc:
-                        error = "OpenCode could not complete the prompt. Check the configured provider."
-                        if isinstance(exc, DriverError):
-                            detail = (
-                                str(exc)
-                                .casefold()
-                                .translate(str.maketrans("", "", "\\\"'"))
-                            )
-                            if detail == "refusal" or re.search(
-                                r"\b(?:finish_reason|code)(?::\s*|\s+)content_filter\b",
-                                detail,
-                            ):
-                                error = "OpenCode: the model provider blocked this turn (content filter or refusal)."
+                        error = self._format_turn_error(exc, delegate=False)
                         self.finish_startup_input(error)
                         event = shared.provider_turn_error(
-                            str(exc), trusted=isinstance(exc, AcpResponseError)
+                            _strip_rpc_prefix(str(exc)),
+                            trusted=isinstance(exc, AcpResponseError),
                         )
                         self.emit({**event, "text": error})
                 finally:
-                    self._active = False
-                    await self._cancel_permissions()
-                    self._flush_text()
-                    for call_id in list(self._tools):
-                        self._finish_tool(call_id, "Tool did not complete", True)
-                    self._closed_tools.clear()
+                    await self._finish_prompt()
         finally:
             self._turn_task = None
             self._status("idle")
+
+    async def _prompt(self, text, images):
+        """Persist only user input and deliver pending instructions over ACP."""
+        prompt, content = _prompt_blocks(text, images)
+        ts = shared.now_ts()
+        self.record_blocks("user", content, ts)
+        self._emit_message("user", ts, text=text)
+        self._block_index = 0
+        self._turn_usage = {}
+        if self._instructions:
+            prompt.insert(0, {"type": "text", "text": self._instructions + "\n\n"})
+        result = (
+            await self._rpc(
+                "session/prompt", {"sessionId": self._acp_session_id, "prompt": prompt}
+            )
+            or {}
+        )
+        self._mark_injected()
+        self._flush_text()
+        if (result.get("usage") or self._turn_usage) and self._catalog_task:
+            await asyncio.wait({self._catalog_task}, timeout=0.25)
+        self._record_usage(result.get("usage"))
+        if result.get("stopReason") == "refusal":
+            raise DriverError("refusal")
+        if error := result.get("error"):
+            detail = error.get("message") if isinstance(error, dict) else error
+            raise AcpResponseError(str(detail or error))
+        return result
+
+    def _mark_injected(self):
+        """Remember acceptance as soon as the agent starts its response."""
+        if self._instructions:
+            self._instructions = None
+            self._metadata.pop("instructions_pending", None)
+            self._save_metadata()
+
+    async def _finish_prompt(self):
+        """Retire incomplete tools and permissions at the end of one turn."""
+        self._active = False
+        await self._cancel_permissions()
+        self._flush_text()
+        for call_id in list(self._tools):
+            self._finish_tool(call_id, "Tool did not complete", True)
+        self._closed_tools.clear()
 
     async def interrupt(self) -> None:
         if not self._active or self._interrupted:
@@ -224,6 +351,7 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
     async def stop(self) -> None:
         self._stopping = True
         self.drain_queued_inputs()
+        await shared.cancel_task(self._catalog_task)
         with suppress(DriverError):
             await self.interrupt()
         await self._cancel_permissions()
@@ -247,12 +375,16 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
         self._text.clear()
         self.emit({"type": "block_end"})
         self._block_index += 1
-        self._publish(*shared.text_block("assistant", text))
+        self._publish(*shared.text_block("assistant", text, self._block))
 
     def _accept_update(self, params):
         """Accept only updates belonging to the active native turn."""
         return (
-            self._active
+            (
+                self._active
+                or (params.get("update") or {}).get("sessionUpdate")
+                == "config_option_update"
+            )
             and not self._stopping
             and params.get("sessionId") == self._acp_session_id
         )
@@ -260,21 +392,35 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
     def _update_kind(self, update):
         """Acknowledge tool activity even if the call has no usable identifier."""
         kind = update.get("sessionUpdate")
-        if kind in ("tool_call", "tool_call_update"):
+        if kind == "config_option_update":
+            self._read_options(update)
+            self._save_metadata()
+        elif kind == "usage_update":
+            self._usage_update(update)
+        elif kind in ("tool_call", "tool_call_update"):
+            self._mark_injected()
             self.finish_startup_input()
         return kind
 
     def _receive_chunk(self, kind, text):
         """Buffer a nonempty message chunk and stream it to the board."""
-        if kind == "agent_message_chunk":
-            self.finish_startup_input()
-            self._text.append(text)
-            self._emit_delta(self._block_index, text)
+        self._mark_injected()
+        self.finish_startup_input()
+        block = "thinking" if kind == "agent_thought_chunk" else "text"
+        if block != self._block:
+            self._flush_text()
+            self._block = block
+        if not self.policy.interactive and block == "text":
+            self._answer.append(text)
+        self._text.append(text)
+        self._emit_delta(self._block_index, text, block)
 
     def _handle_tool_update(self, update, call_id, kind):
         """Record one tool invocation and one terminal result per ACP ID."""
         if call_id in self._closed_tools:
             return
+        if not self.policy.interactive:
+            self._delegate_tool(update, call_id)
         status = update.get("status")
         call = self._tools.get(call_id)
         if call is None:
@@ -401,6 +547,7 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
         options = params.get("options") if isinstance(params, dict) else None
         if (
             self._interrupted
+            or not self._active
             or not isinstance(params, dict)
             or not self._accept_update(params)
             or not isinstance(options, list)
@@ -413,6 +560,9 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
             return
         tool = params.get("toolCall")
         tool = tool if isinstance(tool, dict) else {}
+        if not self.policy.interactive:
+            await self._delegate_permission(req_id, {**params, "toolCall": tool})
+            return
         if tool.get("kind") == "execute":
             await self._approve_bash(req_id, tool, options)
             return
@@ -517,14 +667,121 @@ class OpenCodeDriver(_AcpTransport, NormalizedDriver):
             invalid="Select an option from the OpenCode permission prompt",
         )
 
-    async def set_model(self, model: str) -> None:
-        raise DriverError("Configure the model in OpenCode before starting the session")
-
     async def subagent_send(self, agent_id: str, text: str, send_id: str) -> str:
         raise DriverError("OpenCode does not expose subagent controls")
 
     async def stop_subagent(self, agent_id: str) -> None:
         raise DriverError("OpenCode does not expose subagent controls")
+
+    def _format_turn_error(self, exc: BaseException, *, delegate: bool) -> str:
+        """Map provider and startup failures to sanitized actionable messages."""
+        return _turn_error_message(exc, model=self.model, delegate=delegate)
+
+
+_QUOTE_STRIP = str.maketrans("", "", "\\\"'")
+_RPC_ERROR_PREFIX = re.compile(r"^\s*internal error\s*:\s*", re.IGNORECASE)
+_PROVIDER_ERROR_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"^refusal$|\b(?:finish_reason|code)(?::\s*|\s+)content_filter\b"),
+        "OpenCode: the model provider blocked this turn (content filter or refusal).",
+    ),
+    (
+        re.compile(
+            r"\bgo subscription\b.*\b(?:balance|credits?)\b"
+            r"|\b(?:balance|credits?)\b.*\bgo subscription\b"
+        ),
+        "OpenCode: {model_subject} is billed from OpenCode API balance, not your OpenCode Go subscription (balance is empty). Switch to an OpenCode Go model or add balance.",
+    ),
+    (
+        re.compile(
+            r"\bhosted outside europe and the united states\b"
+            r"|\ballow models hosted in\b"
+            r"|settings/privacy#regions"
+        ),
+        "OpenCode: {model_subject} is blocked by your OpenCode Console privacy region settings (hosted outside Europe and the United States). Switch to a US/EU-hosted model or update your region settings.",
+    ),
+    (
+        re.compile(
+            r"\b(?:balance is empty|insufficient (?:balance|credits?|funds)"
+            r"|payment required|http\s*402|status(?:_?code|\s+code)?(?::\s*|\s+)402)\b"
+        ),
+        "OpenCode: provider rejected this turn due to empty balance or billing limits.",
+    ),
+    (
+        re.compile(
+            r"\b(?:model not found|unknown model|invalid model"
+            r"|model .{0,60} does not exist)\b"
+        ),
+        "OpenCode: {model_subject} is not available in the configured provider.",
+    ),
+    (
+        re.compile(
+            r"\b(?:invalid api key|unauthorized|authentication (?:failed|required)"
+            r"|not logged in|login required|http\s*401"
+            r"|status(?:_?code|\s+code)?(?::\s*|\s+)401)\b"
+        ),
+        "OpenCode: provider authentication failed. Check `opencode auth login` or provider credentials.",
+    ),
+    (
+        re.compile(
+            r"\b(?:rate limit|too many requests|quota (?:exceeded|reached)"
+            r"|http\s*429|status(?:_?code|\s+code)?(?::\s*|\s+)429)\b"
+        ),
+        "OpenCode: provider rate limit or quota reached.",
+    ),
+    (
+        re.compile(
+            r"\b(?:context length|context overflow|maximum context|too many tokens"
+            r"|prompt (?:is )?too long|token limit)\b"
+        ),
+        "OpenCode: prompt exceeded the model context window.",
+    ),
+    (
+        re.compile(
+            r"\b(?:bad gateway|service unavailable|gateway timeout"
+            r"|connection refused|timed out|http\s*50[234]"
+            r"|status(?:_?code|\s+code)?(?::\s*|\s+)50[234])\b"
+        ),
+        "OpenCode: provider service was temporarily unavailable or unreachable.",
+    ),
+)
+
+
+def _strip_rpc_prefix(text: str) -> str:
+    """Remove OpenCode's generic JSON-RPC 'Internal error:' wrapper before matching."""
+    return _RPC_ERROR_PREFIX.sub("", text, count=1)
+
+
+def _turn_error_message(
+    exc: BaseException, *, model: str | None = None, delegate: bool = False
+) -> str:
+    """Return a sanitized user-facing error without echoing raw provider diagnostics."""
+    if isinstance(exc, DriverError):
+        raw = str(exc)
+        if shared.ACCOUNT_HOLD.search(_strip_rpc_prefix(raw)):
+            return (
+                "OpenCode: provider reported that the account is on hold or suspended."
+            )
+        detail = raw.casefold().translate(_QUOTE_STRIP)
+        model_subject = (
+            f"model {chosen}"
+            if (chosen := shared.stripped(model))
+            else "the selected model"
+        )
+        for pattern, template in _PROVIDER_ERROR_RULES:
+            if pattern.search(detail):
+                return template.format(model_subject=model_subject)
+        if (
+            delegate
+            and not isinstance(exc, AcpResponseError)
+            and raw.startswith(("Could not ", "OpenCode "))
+        ):
+            return raw
+    return (
+        "OpenCode could not complete the delegate turn."
+        if delegate
+        else "OpenCode could not complete the prompt. Check the configured provider."
+    )
 
 
 def _one_time_options(options: list) -> list[tuple[str, str, str | None]]:

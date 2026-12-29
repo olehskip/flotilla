@@ -5,7 +5,6 @@ import json
 import os
 import re
 import shutil
-import sys
 import tempfile
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
@@ -285,15 +284,7 @@ class _AcpSession(_AcpTransport):
         if delegate and (self._cancelled_by_stop or self._timed_out):
             raise DriverError("antigravity delegate run cancelled during start")
         await self._rpc("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-        args = ["-P", "-m", "flotilla", "mcp-tools", "--role", config.role]
-        servers = [
-            {
-                "name": "flotilla",
-                "command": sys.executable,
-                "args": args,
-                "env": mcp_env,
-            }
-        ]
+        servers = [_base.acp_board_server(config.role, mcp_env)]
         if delegate:
             command = codebase_memory.binary_path() if config.codebase_memory else None
         else:

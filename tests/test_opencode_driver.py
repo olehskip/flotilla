@@ -16,7 +16,7 @@ from ctl_fixtures import events_of, post
 from flotilla.safety import guardrails
 from flotilla.drivers.base import DriverError, SessionConfig
 from flotilla.drivers.opencode import OpenCodeDriver
-from opencode_fake import OPTIONS, TITLE, install_opencode_fake, read_wire
+from opencode_fake import OPTIONS, TITLE, install_opencode_fake, last_text, read_wire
 from sdk_fixtures import FakeServe, install_sdk_fake, sdk_new
 from test_guardrails import _sample_procs
 from test_r4_serve import Live
@@ -30,7 +30,7 @@ def requests(wire, method):
 
 def prompt_texts(wire):
     """Extract the one text fixture sent in each ACP prompt."""
-    return ["".join(block["text"] for block in entry["params"]["prompt"] if block["type"] == "text")
+    return [last_text(entry["params"]["prompt"])
             for entry in requests(wire, "session/prompt")]
 
 
@@ -85,7 +85,7 @@ def test_cli_board_tool_usage_and_native_resume(flotilla, project):
     row = flotilla.wait_session(name, {"status": "idle", "running": True})
     assert row["driver"] == "opencode"
     assert all(row["capabilities"][cap] is True for cap in ("streaming", "questions", "interrupt"))
-    assert row["capabilities"]["peer_input"] is False
+    assert row["capabilities"]["peer_input"] is True
     [opened] = requests(wire, "session/new")
     assert opened["argv"][0] == "acp" and opened["params"]["cwd"] == str(project)
     assert len(requests(wire, "initialize")) == 1
@@ -351,6 +351,28 @@ def test_provider_block_reports_sanitized_error_and_recovers(direct, prompt):
             await eventually(lambda: any(event["message"].get("text") == "Ack recovered"
                                          for event in kind(events, "message")) and idle(events))
             assert prompt_texts(wire) == [prompt, "recovered"]
+        finally:
+            await driver.stop()
+
+    asyncio.run(exercise())
+
+
+def test_provider_billing_error_reports_sanitized_cause(direct):
+    """Billing/Go subscription mismatch surfaces a clear sanitized error without leaking org URLs."""
+    config, _ = direct
+
+    async def exercise():
+        events = []
+        driver = OpenCodeDriver(events.append)
+        await driver.start(config)
+        try:
+            events.clear()
+            await driver.send("billing prompt", [])
+            await eventually(lambda: idle(events))
+            assert "org_SECRET_ORG" not in json.dumps(events)
+            assert [event["text"] for event in kind(events, "error")] == [
+                "OpenCode: model p/a is billed from OpenCode API balance, not your OpenCode Go subscription (balance is empty). Switch to an OpenCode Go model or add balance.",
+            ]
         finally:
             await driver.stop()
 

@@ -186,6 +186,17 @@ Telegram state (`/api/telegram`, every 5 s), whatever tab is open (spec O1, O5, 
   sessions, mute 1 h, kinds, one workspace, alert kinds, usage thresholds, long-tool minutes; a long
   tool call toasts once it has been open that long), and the server's Telegram settings (which
   apply everywhere): the linked chat with Unlink, the kinds sent, mute 1 h or until 08:00.
+- The top-level **Needs me** tab (`/needs-me`, lazy-loaded `NeedsMePage.tsx`, placed right after
+  Overview with a live count badge via `viewLabelWithBadge` and `countNeedsMe`) lets the user
+  answer questions, decide approvals, handle secret requests, accept/reject Telegram link requests,
+  read agent and monitoring alerts, and inspect active tracked runs (polled every 3 s while active,
+  with the shared `useRunLog` drawer) directly on the page using inline `AlertView` cards without
+  opening the notification drawer. Filter pills (**All**, **Questions & Approvals**, **Agent
+  alerts**, **Tracked runs**, **Alerts**) and the **Show handled** toggle sync to the URL query
+  (`filter` and `handled=1`) through `useTabQueryUrl()`. **Mark all read** marks unread alerts seen
+  without hiding unresolved interactive cards, and every unread alert card exposes a header
+  **Mark read** button. Healthy running and paused tracked runs appear on the page without adding to
+  the nav badge.
 
 ## Deploy notice
 
@@ -347,6 +358,7 @@ phone header show Other on all four pages.
 | `/sessions/<name>[/<tab>]`        | the session page; tab `chat` (default), `agents`, `overview`, `usage`, `messages`, `memory`, `notes` (narrow)                                                                                                                                                                                                                                                         |
 | `/sessions/<name>/agents/<id>`    | the session page on one subagent's chat (round 4 D7)                                                                                                                                                                                                                                                                                                                  |
 | `/overview`                       | Overview (sessions monitor cards, reorderable, live feed; `/starred` redirects here)                                                                                                                                                                                                                                                                                  |
+| `/needs-me`                       | Needs me: inline interactive triage for open questions, approvals, secret requests, Telegram requests, agent alerts, tracked runs, and alerts (`filter` and `handled=1` in the query)                                                                                                                                                                                 |
 | `/workspaces`, `/workspaces/<id>` | Workspaces (in Sessions), and one workspace; tab `chats` (default), `sessions`, `notes`, `messages`                                                                                                                                                                                                                                                                   |
 | `/runs`                           | Tracked detached runs across sessions (in Resources)                                                                                                                                                                                                                                                                                                                  |
 | `/processes`                      | Host load, session process trees and containers (in Resources)                                                                                                                                                                                                                                                                                                        |
@@ -863,6 +875,13 @@ runner`, then the reply, or the failure in the error colour). A screen gone from
   takes the free width, and its "What changed" list (scrolls past 240 px).
 - `.flotilla-thread-line`, `.flotilla-thread-current`, `.flotilla-alert-options`: a message's
   thread and a question's options in the notification drawer.
+- `.flotilla-needs-me`, `.flotilla-needs-me-actions`, `.flotilla-needs-me-filters`,
+  `.flotilla-needs-me-pill`, `.flotilla-needs-me-pill--active`, `.flotilla-needs-me-section`,
+  `.flotilla-needs-me-section-title`, `.flotilla-needs-me-list`, `.flotilla-needs-me-card`,
+  `.flotilla-needs-me-card--handled`, `.flotilla-needs-me-run-name`: the `/needs-me` triage page
+  container, header actions, wrapping filter pill toolbar, active pill highlight, section layout,
+  inline interactive cards (including muted handled state), and clickable run name button, styled
+  with Ant Design theme CSS variables.
 - `.flotilla-chat-system`: a system line in the chat (a summary alert).
 - `.flotilla-chat-live`: the dashed "writing…" bubble of a session's streamed message.
 - `.flotilla-summary`, `.flotilla-summary-clamp`: the session summary's width in the heading, and

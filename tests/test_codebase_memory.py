@@ -1116,7 +1116,7 @@ def test_d11_opencode_driver_mcp_wiring_new_resume_load_and_missing(tmp_path, mo
             session_id="oc-on",
             cwd=str(project),
             serve_socket=tmp_path / "state" / "flotilla.sock",
-            flotilla_id="stable-oc",
+            flotilla_id=None,
             codebase_memory=True,
         )
         drv = OpenCodeDriver(lambda _: None)

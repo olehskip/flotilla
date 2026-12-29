@@ -296,7 +296,7 @@ class Runner:
         self.master = master
         self.log = flotilla.base / f"runner-{sid[:8]}-{time.time_ns()}.log"
         self.proc = flotilla.popen([sys.executable, "-m", "flotilla", "runner", *pre, sid, *args],
-                                   env=flotilla.env(PYTHONPATH=str(REPO), **(env or {})), cwd=str(folder),
+                                   env=flotilla.env(**(env or {})), cwd=str(folder),
                                    stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
         os.close(slave)
         self.output = b""

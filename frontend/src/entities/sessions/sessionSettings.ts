@@ -8,6 +8,7 @@ export const SETTING_FIELDS = {
   manager_start_session: ['manager_start_session'],
   manager_edit_peers: ['manager_edit_peers'],
   manager_control_sessions: ['manager_control_sessions'],
+  manager_forget_sessions: ['manager_forget_sessions'],
   guardrails: ['guardrails'],
   native_spawn: ['native_spawn'],
   native_auto_compact: ['native_auto_compact'],

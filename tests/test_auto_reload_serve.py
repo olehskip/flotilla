@@ -117,6 +117,7 @@ def test_d4_settings_api_defaults_partial_update_validation_and_replay(sdk):
         "manager_start_session": "off",
         "manager_edit_peers": "off",
         "manager_control_sessions": "off",
+        "manager_forget_sessions": "off",
         "resource_oom_kill": True,
         "redirect_questions_to_manager": False,
         "redirect_approvals_to_manager": False,

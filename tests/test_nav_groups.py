@@ -303,11 +303,12 @@ def _object_entries(obj_src: str) -> dict[str, str]:
 
 @needs_node
 def test_d1_nav_items_exact_order():
-    """Other D1: NAV_ITEMS lists the eight top-level items in order with Other last."""
+    """Needs me D1 / Other D1: NAV_ITEMS lists the nine top-level items in order with Needs me after Overview and Other last."""
     got = _run_nav("console.log(JSON.stringify(N.NAV_ITEMS));")
     assert got == [
         "sessions",
         "overview",
+        "needs-me",
         "resources",
         "worktrees",
         "harness",
@@ -354,7 +355,7 @@ def test_d2_nav_groups_exact_shape():
 
 @needs_node
 def test_d3_nav_item_of_maps_views_and_rejects_unknown():
-    """Other D1: Select Other on each member route and ignore its group ID as a route."""
+    """Needs me D1 / Other D1: Select Needs me and Other on their member routes and ignore group IDs as routes."""
     inputs = [
         "sessions",
         "workspaces",
@@ -363,6 +364,7 @@ def test_d3_nav_item_of_maps_views_and_rejects_unknown():
         "files",
         "watches",
         "overview",
+        "needs-me",
         "messages",
         "graph",
         "stats",
@@ -385,6 +387,7 @@ def test_d3_nav_item_of_maps_views_and_rejects_unknown():
         "files": "resources",
         "watches": "resources",
         "overview": "overview",
+        "needs-me": "needs-me",
         "messages": "other",
         "graph": "other",
         "stats": "other",
@@ -442,7 +445,7 @@ def test_d4_group_of_maps_sub_views_and_returns_null_otherwise():
 
 @needs_node
 def test_d5_empty_storage_defaults():
-    """Other D3: Empty storage opens Messages and preserves the existing defaults."""
+    """Needs me D1 / Other D3: Empty storage opens Messages and preserves the existing defaults including /needs-me."""
     got = _run_nav(
         r"""
 console.log(JSON.stringify({
@@ -451,6 +454,7 @@ console.log(JSON.stringify({
   sessionsPath: N.navItemPath("sessions"),
   otherPath: N.navItemPath("other"),
   overviewPath: N.navItemPath("overview"),
+  needsMePath: N.navItemPath("needs-me"),
   usageLeftPath: N.navItemPath("usage-left"),
   settingsPath: N.navItemPath("settings"),
 }));
@@ -462,6 +466,7 @@ console.log(JSON.stringify({
         "sessionsPath": "/sessions",
         "otherPath": "/messages",
         "overviewPath": "/overview",
+        "needsMePath": "/needs-me",
         "usageLeftPath": "/usage-left",
         "settingsPath": "/settings",
     }
@@ -787,7 +792,7 @@ def test_d15_tab_titles_and_view_icons():
 
 @needs_node
 def test_d16_shell_views_list_nav_items_in_order_with_labels_and_overview_star():
-    """D16: evaluate the Shell navigation options, including the Overview star."""
+    """Needs me D1 / D16: evaluate the Shell navigation options, including Needs me and the Overview star."""
     views = _run_node(r"""
 const {exports: nav} = loadTs("src/app/navGroups.ts");
 const {exports: shell} = loadTs("src/app/Shell.tsx", "\nexports.views = VIEWS;", {
@@ -800,6 +805,7 @@ console.log(JSON.stringify(shell.views.map(({value, label, icon}) =>
     assert views == [
         ["sessions", "Sessions", False],
         ["overview", "Overview", True],
+        ["needs-me", "Needs me", False],
         ["resources", "Resources", False],
         ["worktrees", "Worktrees", False],
         ["harness", "Harness", False],

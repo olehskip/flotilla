@@ -328,31 +328,57 @@ async def _d23_run(env, agy_home, items):
     await drv.start(cfg)
     sid = acp_sid_of(env, cfg.session_id)
     t = transcript(agy_home, sid)
+    async def release_turn():
+        before = len(events)
+        acp_op(env, sid, {"op": "release"})
+        assert await until(
+            lambda: any(
+                e == {"type": "status", "busy": False, "phase": "idle"}
+                for e in events[before:]
+            ),
+            3.0,
+        ), events
+
+    def word_in_chat(target: str) -> bool:
+        return any(target in x for x in assistant_texts(chat(env, cfg.session_id)))
+
     turn = False
     step = 1
     for word, mode, in_turn, resume_after, poll_after in items:
         if in_turn and not turn:
+            prompts = len(acp_requests(env, sid, "session/prompt"))
             await drv.send("[hold_bare] turn", [])
-            await until(lambda: busy_seen(events))
+            assert await until(
+                lambda: len(acp_requests(env, sid, "session/prompt")) > prompts, 3.0
+            ), events
             turn = True
         if not in_turn and turn:
-            acp_op(env, sid, {"op": "release"})
-            await until(lambda: any(e == {"type": "status", "busy": False, "phase": "idle"} for e in events), 3.0)
+            await release_turn()
             turn = False
         if mode == "t":
             add(t, text(step, word))
-            await asyncio.sleep(0.09)
+            if not in_turn:
+                assert await until(lambda: word_in_chat(word), 1.5), events
+            else:
+                await asyncio.sleep(0.09)
         elif mode == "live":
             acp_op(env, sid, {"op": "emit", "notifications": [live_text(word)]})
-            await asyncio.sleep(0.16)
+            if not in_turn:
+                assert await until(lambda: word_in_chat(word), 1.5), events
+            else:
+                await asyncio.sleep(0.16)
         elif mode == "live_first":
             acp_op(env, sid, {"op": "emit", "notifications": [live_text(word)]})
-            await asyncio.sleep(0.16)
+            if not in_turn:
+                assert await until(lambda: word_in_chat(word), 1.5), events
+            else:
+                await asyncio.sleep(0.16)
             add(t, text(step, word))
             await asyncio.sleep(0.09)
         else:  # t_first
             add(t, text(step, word))
-            await asyncio.sleep(0.09)
+            if not in_turn:
+                assert await until(lambda: word_in_chat(word), 1.5), events
             acp_op(env, sid, {"op": "emit", "notifications": [live_text(word)]})
             await asyncio.sleep(0.16)
         step += 1
@@ -363,8 +389,7 @@ async def _d23_run(env, agy_home, items):
             drv = AntigravityDriver(events.append)
             await drv.start(replace(cfg, resume=True))
     if turn:
-        acp_op(env, sid, {"op": "release"})
-        await until(lambda: any(e == {"type": "status", "busy": False, "phase": "idle"} for e in events), 3.0)
+        await release_turn()
     await asyncio.sleep(0.1)
     await drv.stop()
     return cfg

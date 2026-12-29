@@ -570,7 +570,7 @@ export function activate(context: vscode.ExtensionContext): void {
     thread.canReply = false;
     thread.label = formatSubmittedThreadLabel(entry);
     thread.contextValue = `flotilla-thread-${entry.status}`;
-    thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+    thread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
     thread.comments = buildSubmittedThreadComments(entry);
     submittedThreadsById.set(entry.id, thread);
     submittedThreadIdByThread.set(thread, entry.id);
@@ -750,7 +750,7 @@ export function activate(context: vscode.ExtensionContext): void {
     );
     thread.canReply = false;
     thread.label = formatThreadLabel(meta);
-    thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+    thread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
     thread.comments = [new ReviewComment(draft.id, thread, draft.body)];
     threadsById.set(draft.id, thread);
   };
@@ -1867,6 +1867,7 @@ export function activate(context: vscode.ExtensionContext): void {
     thread.label = formatThreadLabel(meta);
     const comment = new ReviewComment(draft.id, thread, body);
     thread.comments = [comment];
+    thread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
     threadsById.set(draft.id, thread);
     syncReviewContext();
   };
@@ -1875,6 +1876,7 @@ export function activate(context: vscode.ExtensionContext): void {
     comment.savedBody = typeof comment.body === "string" ? comment.body : comment.body.value;
     comment.body = comment.savedBody;
     comment.mode = vscode.CommentMode.Editing;
+    comment.parent.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
     comment.parent.comments = [...comment.parent.comments];
   };
 
@@ -1887,12 +1889,14 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     comment.body = new vscode.MarkdownString(comment.savedBody);
     comment.mode = vscode.CommentMode.Preview;
+    comment.parent.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
     comment.parent.comments = [...comment.parent.comments];
   };
 
   const cancelEditReviewComment = (comment: ReviewComment): void => {
     comment.body = new vscode.MarkdownString(comment.savedBody);
     comment.mode = vscode.CommentMode.Preview;
+    comment.parent.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
     comment.parent.comments = [...comment.parent.comments];
   };
 
@@ -2205,6 +2209,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const thread = threadsById.get(id);
       if (thread) {
         thread.comments = [new ReviewComment(id, thread, body)];
+        thread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
       }
       syncReviewContext();
     } else {

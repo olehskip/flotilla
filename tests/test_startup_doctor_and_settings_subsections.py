@@ -1745,6 +1745,7 @@ EXPECTED_SETTINGS_BY_SECTION: dict[str, list[str]] = {
         "manager_start_session",
         "manager_edit_peers",
         "manager_control_sessions",
+        "manager_forget_sessions",
         "redirect_questions_to_manager",
         "redirect_approvals_to_manager",
         "native_spawn",
@@ -1830,7 +1831,7 @@ console.log(JSON.stringify({
     }
 
     items = got["items"]
-    assert len(items) == 23, len(items)
+    assert len(items) == 24, len(items)
     by_section: dict[str, list[str]] = {s: [] for s in EXPECTED_SETTINGS_BY_SECTION}
     for it in items:
         assert isinstance(it["label"], str) and it["label"].strip(), it
@@ -1953,6 +1954,7 @@ const settingsData = {
   manager_start_session: "ask",
   manager_edit_peers: "ask",
   manager_control_sessions: "ask",
+  manager_forget_sessions: "ask",
   resource_mode: "alert",
   resource_warn_mem_pct: 80,
   resource_warn_swap_gib: 2,
@@ -2120,6 +2122,7 @@ console.log(JSON.stringify({
         "Start sessions",
         "Edit managed peers",
         "Control managed sessions",
+        "Forget managed sessions",
         "Redirect worker questions to manager",
         "Redirect worker approvals to manager",
         "Native subagent spawning",
@@ -2214,6 +2217,7 @@ const settingsData = {
   manager_start_session: "ask",
   manager_edit_peers: "ask",
   manager_control_sessions: "ask",
+  manager_forget_sessions: "ask",
   resource_mode: "alert",
   resource_warn_mem_pct: 80,
   resource_warn_swap_gib: 2,
@@ -2335,11 +2339,12 @@ console.log(JSON.stringify({
 # D9: sessionSettingsSections.ts pure grouping & role/capability filtering
 # =============================================================================
 
-ALL_18_SESSION_SETTING_KEYS = {
+ALL_19_SESSION_SETTING_KEYS = {
     "role",
     "manager_start_session",
     "manager_edit_peers",
     "manager_control_sessions",
+    "manager_forget_sessions",
     "guardrails",
     "native_spawn",
     "native_auto_compact",
@@ -2437,7 +2442,13 @@ console.log(JSON.stringify({
         {
             "id": "managers",
             "label": "Managers & Routing",
-            "keys": ["role", "manager_start_session", "manager_edit_peers", "manager_control_sessions"],
+            "keys": [
+                "role",
+                "manager_start_session",
+                "manager_edit_peers",
+                "manager_control_sessions",
+                "manager_forget_sessions",
+            ],
         },
     ]
 
@@ -2464,7 +2475,7 @@ console.log(JSON.stringify({
             assert len(sec["keys"]) == len(set(sec["keys"])), sec
             for k in sec["keys"]:
                 key_sections.setdefault(k, set()).add(sec["id"])
-    assert set(key_sections.keys()) == ALL_18_SESSION_SETTING_KEYS
+    assert set(key_sections.keys()) == ALL_19_SESSION_SETTING_KEYS
     for k, secs in key_sections.items():
         assert len(secs) == 1, f"key {k} appeared in multiple sections: {secs}"
 
@@ -2505,6 +2516,7 @@ const settingsData = {
   manager_start_session: "ask",
   manager_edit_peers: "ask",
   manager_control_sessions: "ask",
+  manager_forget_sessions: "ask",
   drivers: { claude: {} },
 };
 const boardState = {
@@ -2606,6 +2618,7 @@ console.log(JSON.stringify({
     assert "Start sessions" in mm
     assert "Edit managed peers" in mm
     assert "Control managed sessions" in mm
+    assert "Forget managed sessions" in mm
 
     # Non-SDK (screen) omits segmented switcher when visibleSections.length <= 1
     sc = got["screenDefault"]
@@ -2649,6 +2662,7 @@ const settingsData = {
   manager_start_session: "ask",
   manager_edit_peers: "ask",
   manager_control_sessions: "ask",
+  manager_forget_sessions: "ask",
   drivers: { claude: {} },
 };
 const boardState = {

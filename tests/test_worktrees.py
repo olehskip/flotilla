@@ -496,6 +496,31 @@ def test_d10_inventory_does_not_run_custom_clean_filter(sdk_env, tmp_path):
 
 
 @needs_screen
+def test_d10_d12_global_git_lfs_filter_does_not_block_status_or_removal(sdk_env, tmp_path, monkeypatch):
+    """Global or system git-lfs filters must not make worktree status unavailable or block removal."""
+    global_cfg = tmp_path / "global.gitconfig"
+    global_cfg.write_text(
+        '[filter "lfs"]\n'
+        "\tclean = git-lfs clean -- %f\n"
+        "\tsmudge = git-lfs smudge -- %f\n"
+        "\tprocess = git-lfs filter-process\n"
+        "\trequired = true\n"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_cfg))
+
+    repo = make_repo(sdk_env)
+    _, _, tools = worktree_owner(sdk_env, repo)
+    managed = tools.call("worktree_create", name="alpha", base="main")
+
+    row = inventory(sdk_env)[managed["path"]]
+    assert row["dirty_count"] == 0
+
+    removed = tools.call("worktree_remove", path_or_branch=managed["branch"])
+    assert removed == {key: managed[key] for key in ("id", "path", "branch")}
+    assert not Path(managed["path"]).exists()
+
+
+@needs_screen
 def test_d10_inventory_does_not_run_initialized_submodule_clean_filter(sdk_env, tmp_path):
     """Keep parent inventory from invoking a clean filter in an initialized submodule."""
     source = tmp_path / "submodule-source"

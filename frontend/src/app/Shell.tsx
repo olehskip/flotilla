@@ -8,6 +8,8 @@ import { formatTimestamp, useEntityPopups, useNow, usePolling } from '#board-ui'
 import React, { Fragment, Suspense, lazy, use, useCallback, useEffect, useState } from 'react';
 import { logoutAuth, safeLogoutRedirect } from '../api/auth';
 import { Bell } from '../entities/notify/Bell';
+import { countNeedsMe } from '../entities/notify/needsMe';
+import { useNotify } from '../entities/notify/NotifyProvider';
 import { DoctorWarningBanner } from '../entities/settings/DoctorWarningBanner';
 import { refreshDoctorTools } from '../entities/settings/toolsStore';
 import { useBoard } from '../entities/sessions/board';
@@ -49,6 +51,7 @@ const WorkspacePage = lazy(async () => ({
 const PAGES: Record<router.View, React.ComponentType> = {
   sessions: SessionsPage,
   overview: page('StarredPage', () => import('../entities/starred/StarredPage')),
+  'needs-me': page('NeedsMePage', () => import('../entities/notify/NeedsMePage')),
   runs: page('RunsPage', () => import('../entities/runs/RunsPage')),
   watches: page('WatchesPage', () => import('../entities/watches/WatchesPage')),
   processes: page('ProcessesPage', () => import('../entities/processes/ProcessesPage')),
@@ -333,11 +336,14 @@ function AuthControl({ drawer = false }: { drawer?: boolean }) {
 export function Shell() {
   const tabsState = useTabs();
   const board = useBoard().board.data;
+  const { alerts, telegram } = useNotify();
+  const needsMeCount = countNeedsMe(alerts, telegram.data?.pending ?? []);
   const route = router.parseRoute(pathOf(currentUrl(tabsState)));
   return (
     <ShellContent
       tabsState={tabsState}
       forgotten={board?.forgotten_jobs ?? 0}
+      needsMeCount={needsMeCount}
       hasSession={'session' in route && !!board?.sessions[route.session]}
     />
   );
@@ -346,10 +352,12 @@ export function Shell() {
 const ShellContent = React.memo(function ShellContent({
   tabsState,
   forgotten,
+  needsMeCount,
   hasSession,
 }: {
   tabsState: ReturnType<typeof useTabs>;
   forgotten: number;
+  needsMeCount: number;
   hasSession: boolean;
 }) {
   const { tabs, active, pages, page } = tabsState;
@@ -371,9 +379,14 @@ const ShellContent = React.memo(function ShellContent({
 
   const navItem = navItemOf(route.view);
   const activeNav = route.view === null ? 'sessions' : (navItem ?? '');
+  const needsMeTitle =
+    needsMeCount === 1 ? '1 item needing you' : `${needsMeCount} items needing you`;
   const options = VIEWS.map((view) => ({
     ...view,
-    label: viewLabelWithBadge(view.label, forgotten, view.value === 'resources'),
+    label:
+      view.value === 'needs-me'
+        ? viewLabelWithBadge(view.label, needsMeCount, true, needsMeTitle)
+        : viewLabelWithBadge(view.label, forgotten, view.value === 'resources'),
   }));
 
   const go = (item: string) => router.navigate(navItemPath(item));

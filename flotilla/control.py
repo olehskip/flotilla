@@ -252,6 +252,9 @@ class SessionController:
         with acting(server, name, "reload") if restart else nullcontext():
             await self.request(op, **change, **options)
             _event(server, f"session_{key}", name=name, **change, **previous)
+            if restart:
+                async with server.lock:
+                    await server.poll()
         return change
 
 
@@ -375,31 +378,43 @@ async def stop(server: Server, name: str) -> str:
     return f"stopping {name}"
 
 
-async def forget(server: Server, name: str) -> str:
+async def check_forget(server: Server, name: str, session: dict) -> None:
+    """Verify a session can be forgotten without mutating board state."""
+    if name in server.busy:
+        raise Refused(f"{name} is busy with a {server.busy[name]}")
+    _check_pending(server, name, session)
+    children = sorted(
+        other
+        for other, each in server.log.board["sessions"].items()
+        if each.get("parent") == session["id"]
+    )
+    if children:
+        raise Refused(
+            f"{name} has child agents ({', '.join(children)}); forget them first"
+        )
+    sid = server.log.session_ids.get(name) if is_sdk(session) else None
+    from flotilla.lifecycle.snapshots import runner_alive_or_draining
+
+    has_runner = sid is not None and await runner_alive_or_draining(
+        server.config, sid, known_pid=server.runner_pids.get(sid)
+    )
+    if session["running"] or has_runner:
+        raise Refused(f"{name} is still running")
+
+
+async def forget(
+    server: Server, name: str, *, expected_session_id: str | None = None
+) -> str:
     """Remove a stopped session after checking its children and runner."""
     async with server.lock:
-        if name in server.busy:
-            raise Refused(f"{name} is busy with a {server.busy[name]}")
-        session = known_session(server, name)
+        if expected_session_id is not None:
+            session = server.log.board["sessions"].get(name)
+            if session is None or session["id"] != expected_session_id:
+                raise Refused("the target session is no longer on the board")
+        else:
+            session = known_session(server, name)
         stable_id = session["id"]
-        _check_pending(server, name, session)
-        children = sorted(
-            other
-            for other, each in server.log.board["sessions"].items()
-            if each.get("parent") == session["id"]
-        )
-        if children:
-            raise Refused(
-                f"{name} has child agents ({', '.join(children)}); forget them first"
-            )
-        sid = server.log.session_ids.get(name) if is_sdk(session) else None
-        from flotilla.lifecycle.snapshots import runner_alive_or_draining
-
-        has_runner = sid is not None and await runner_alive_or_draining(
-            server.config, sid, known_pid=server.runner_pids.get(sid)
-        )
-        if session["running"] or has_runner:
-            raise Refused(f"{name} is still running")
+        await check_forget(server, name, session)
         forgotten_alerts(server, name)
         _event(server, "session_forget", name=name)
         from flotilla.safety.secret_requests import cleanup_session

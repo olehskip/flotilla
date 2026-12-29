@@ -1,7 +1,9 @@
 import { readStored, writeStored } from './storage';
 
 export function viewLabel(view: string) {
-  return view === 'usage-left' ? 'Usage' : view[0].toUpperCase() + view.slice(1);
+  if (view === 'usage-left') return 'Usage';
+  if (view === 'needs-me') return 'Needs me';
+  return view[0].toUpperCase() + view.slice(1);
 }
 
 /** Sub-views are in switch order, with the default first. Remembering groups reopen the last selection on this device. */
@@ -22,6 +24,7 @@ export type NavGroup = (typeof NAV_GROUPS)[NavGroupId];
 export const NAV_ITEMS = [
   'sessions',
   'overview',
+  'needs-me',
   'resources',
   'worktrees',
   'harness',

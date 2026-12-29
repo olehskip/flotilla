@@ -6,6 +6,7 @@ argv.json and one line per start ("new" or "resume") to starts. The spec's `s1` 
 --model opus --effort high; `g1` an Antigravity session on tests/acp_fake.py.
 """
 
+from types import SimpleNamespace
 import time
 
 import pytest
@@ -30,6 +31,7 @@ from flotilla.drivers import DRIVERS
 from flotilla.drivers.antigravity import AntigravityDriver
 from flotilla.drivers.base import CAPABILITIES, Driver
 from flotilla.drivers.claude import ClaudeDriver
+from flotilla.infra.host import live_runner_pid
 from flotilla.log import fold
 
 pytestmark = needs_screen
@@ -58,14 +60,22 @@ def model_sdk(model_serve):
     f = model_serve
     before = set(f.board()["sessions"])
     yield f
+    cfg = SimpleNamespace(home=f.home, state=f.state)
     for name, row in f.board()["sessions"].items():
         if name in before:
             continue
+        sid = row.get("session_id") or f._resolve_sid(name)
         if row["running"]:
             assert post(f, f"/api/sessions/{name}/stop", timeout=LONG)[0] == 200
             assert f.wait_session(name, {"running": False}, timeout=20)
-        assert wait_for(lambda: f.runner_pid(name) is None, 10, 0.05)
-        assert post(f, f"/api/sessions/{name}/forget")[0] == 200
+        assert wait_for(
+            lambda n=name, s=sid: f.runner_pid(n) is None
+            and (s is None or live_runner_pid(cfg, s, allow_proc_scan=True) is None),
+            20,
+            0.05,
+        )
+        status, body = post(f, f"/api/sessions/{name}/forget")
+        assert status == 200, body
 
 
 def s1(f):
@@ -221,6 +231,54 @@ def test_effort_switch_shows_on_the_board_at_once(model_sdk):
     assert session(sdk, n)["effort"] == "high"
     assert set_effort(sdk, n, "low")[0] == 200
     assert sdk.wait_session(n, {"effort": "low"}, timeout=1)["effort"] == "low"
+
+
+def test_effort_switch_polls_running_before_releasing_reload_hold(monkeypatch):
+    """Effort switch refreshes board running state while still under the reload hold."""
+    import asyncio
+    from flotilla import control
+
+    session_row = {
+        "id": "s-1",
+        "name": "worker",
+        "kind": "sdk",
+        "running": True,
+        "driver": "claude",
+    }
+    events = []
+    poll_busy_states = []
+
+    async def fake_poll():
+        poll_busy_states.append(server.busy.get("worker"))
+        session_row["running"] = True
+
+    server = SimpleNamespace(
+        lock=asyncio.Lock(),
+        busy={},
+        log=SimpleNamespace(
+            board={"sessions": {"worker": session_row}},
+            pending_switches={},
+            append=events.append,
+        ),
+        wake_tasks={},
+        board_status=lambda name, raw: "idle",
+        settings=lambda name, raw: {"effort": "high", "model": "opus"},
+        poll=fake_poll,
+    )
+
+    async def fake_runner_request(srv, sess, op, **kwargs):
+        assert srv.busy.get("worker") == "reload"
+        # Simulate a background poll observing the reconnect gap while CLI restarts.
+        session_row["running"] = False
+        return {"ok": True}
+
+    monkeypatch.setattr(control, "runner_request", fake_runner_request)
+    result = asyncio.run(control.set_effort(server, "worker", "low"))
+    assert result == {"effort": "low"}
+    assert session_row["running"] is True
+    assert poll_busy_states == ["reload"]
+    assert server.busy == {}
+    assert [e["type"] for e in events] == ["session_effort"]
 
 
 # ---- D5: the effort switch on a busy session

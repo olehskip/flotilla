@@ -2,7 +2,7 @@
   "name": "flotilla-vscode",
   "displayName": "Flotilla",
   "description": "VS Code Remote-SSH companion for Flotilla agent sessions",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "AGPL-3.0-only",
   "publisher": "flotilla",
   "engines": {

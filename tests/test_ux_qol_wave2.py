@@ -2412,8 +2412,11 @@ def test_d13_new_sessions_dialog_wiring_and_repo_hint():
     assert re.search(r"defaultEfforts=\{board\.data\?\.default_efforts\}", provider_src)
     assert "defaultEfforts" in dialog_src
     assert "defaultEffortPlaceholder(" in dialog_src
-    # Effort select shown for both claude and codex.
-    assert re.search(r"(?:claude.*codex|codex.*claude)", dialog_src)
+    # Effort select shown via driver set_effort capability (true for claude and codex).
+    assert "set_effort" in dialog_src
+    from flotilla.drivers import DRIVERS
+    assert DRIVERS["claude"].capabilities()["set_effort"] is True
+    assert DRIVERS["codex"].capabilities()["set_effort"] is True
     # Repo field placeholder/tooltip documents local folder, GitLab path (group/project), and git@ / https:// URL.
     assert "group/project" in dialog_src
     assert "git@" in dialog_src and "https://" in dialog_src

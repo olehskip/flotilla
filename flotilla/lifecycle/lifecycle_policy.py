@@ -75,20 +75,30 @@ def pending_peer(server, sid, holding, *, wake=False):
     )
 
 
-def _question_count(server, name, session, link, chat, now):
+def _is_ask_user_alert(alert: dict) -> bool:
+    data = alert["data"]
+    return data.get("question_id") is not None or data.get("source") == "flotilla"
+
+
+def _question_count(server, name, session, link, chat, now, *, include_ask_user=True):
     from flotilla.control import dead_question_indices
 
     board, sid = server.log.board, session["id"]
-    questions = sum(
-        q.get("session") == sid
-        and q.get("answered_ts") is None
-        and q.get("dismissed_ts") is None
-        for q in board["questions"].values()
+    questions = (
+        sum(
+            q.get("session") == sid
+            and q.get("answered_ts") is None
+            and q.get("dismissed_ts") is None
+            for q in board["questions"].values()
+        )
+        if include_ask_user
+        else 0
     )
     alerts = sum(
         a.get("session") == sid
         and a.get("kind") == "question"
         and a.get("resolved_ts") is None
+        and (include_ask_user or not _is_ask_user_alert(a))
         for a in board["user_alerts"].values()
     )
     calls = (
@@ -212,7 +222,9 @@ def blockers(
         and transcripts.main is not None
     ):
         chat = transcripts.main.chat
-    questions = _question_count(server, name, session, link, chat, now)
+    questions = _question_count(
+        server, name, session, link, chat, now, include_ask_user=hibernate
+    )
     if questions:
         reasons.append(
             "1 open question" if questions == 1 else f"{questions} open questions"

@@ -36,7 +36,6 @@ from test_telegram import (
     deletes_for,
     delivered_id,
     edited_to,
-    expect_edit,
     keyboard,
     link,
     mark_closed,
@@ -49,6 +48,7 @@ from test_telegram import (
     start_tg,
     tg,  # noqa: F401
     tg_quiet,
+    wait_deleted,
     wait_sent,
 )
 
@@ -145,16 +145,6 @@ def _resolution_for(flotilla, alert_id: str) -> dict | None:
 
 def _tg_state(flotilla) -> dict:
     return json.loads((flotilla.state / "telegram.json").read_text())
-
-
-def _expect_edit_explicit_empty_keyboard(fake, mid: int, expected_text: str) -> None:
-    """Assert editMessageText sets exact text and explicit reply_markup: {'inline_keyboard': []}."""
-    assert wait_for(lambda: expected_text in edited_to(fake, mid), TG_WAIT, 0.05), edited_to(fake, mid)
-    edits = [c for c in fake.of("editMessageText") if int(c["params"].get("message_id", -1)) == mid]
-    matching = [c for c in edits if c["params"].get("text") == expected_text]
-    assert matching, edits
-    assert matching[-1]["params"]["chat_id"] == CHAT
-    assert markup_of(matching[-1]["params"]) == {"inline_keyboard": []}, matching[-1]["params"]
 
 
 # ---- Unit tests for D5/D8 interface helpers
@@ -291,7 +281,8 @@ def test_d5_single_question_card_buttons_tap_answers_and_edits(tg):
         0.03,
     )
 
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid, expected_text + "\n\nAnswered: Table")
+    wait_deleted(tg.telegram, mid)
+    assert edited_to(tg.telegram, mid) == []
 
 
 @needs_screen
@@ -388,19 +379,23 @@ def test_d6_other_force_reply_and_whitespace_ignored(tg):
     prompt_mid = delivered_id(tg.telegram, lambda t: t.startswith(OTHER_PROMPT), after=before_d)
     saved_card(tg, prompt_mid)
 
-    # Whitespace-only reply is ignored without answering
-    processed(tg.telegram, tg.telegram.message(CHAT, "   \n\t  ", reply_to=prompt_mid))
+    # Whitespace-only reply is ignored without answering and NOT deleted (D11)
+    ws_upd = tg.telegram.message(CHAT, "   \n\t  ", reply_to=prompt_mid)
+    processed(tg.telegram, ws_upd)
     tg_quiet()
     assert _ask_tool_answers_from_sdk(tg, client.sid, before_r) is None
     assert _resolution_for(tg, alert["id"]) is None
+    assert deletes_for(tg.telegram, ws_upd["message"]["message_id"]) == []
 
-    # Real reply "Grid" submits answer, resolves alert, edits original card (not prompt)
-    tg.telegram.message(CHAT, "Grid", reply_to=prompt_mid)
+    # Real reply "Grid" submits answer, resolves alert, deletes card, ForceReply prompt, and user reply (D8, D11, D12)
+    ans_upd = tg.telegram.message(CHAT, "Grid", reply_to=prompt_mid)
     sdk_answers = wait_for(lambda: _ask_tool_answers_from_sdk(tg, client.sid, before_r), TG_WAIT, 0.05)
     assert sdk_answers == {"Which layout?": "Grid"}
     assert wait_for(lambda: _resolution_for(tg, alert["id"]), TG_WAIT, 0.03) is not None
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid, call["params"]["text"] + "\n\nAnswered: Grid")
-    assert edited_to(tg.telegram, prompt_mid) == []
+    wait_deleted(tg.telegram, mid)
+    wait_deleted(tg.telegram, prompt_mid)
+    wait_deleted(tg.telegram, ans_upd["message"]["message_id"])
+    assert edited_to(tg.telegram, mid) == edited_to(tg.telegram, prompt_mid) == []
 
 
 @needs_screen
@@ -413,18 +408,20 @@ def test_d6_direct_reply_with_slash_not_intercepted_as_command(tg):
     before_r = len(result_files(tg, client.sid))
 
     tg.sdk_op(client.sid, {"op": "ask", "tool_use_id": "toolu_slash", "questions": SINGLE_LAYOUT_QUESTION}, wait=False)
-    [call] = wait_sent(tg.telegram, lambda t: "Which layout?" in t, timeout=TG_WAIT, after=before_s)
+    [_] = wait_sent(tg.telegram, lambda t: "Which layout?" in t, timeout=TG_WAIT, after=before_s)
     mid = delivered_id(tg.telegram, lambda t: "Which layout?" in t)
     saved_card(tg, mid)
     alert = wait_for(lambda: _ask_alert(tg, "toolu_slash"), TG_WAIT, 0.03)
     assert alert is not None
 
     before_reply = len(tg.telegram.sent(CHAT))
-    tg.telegram.message(CHAT, "/custom/path", reply_to=mid)
+    slash_upd = tg.telegram.message(CHAT, "/custom/path", reply_to=mid)
     sdk_answers = wait_for(lambda: _ask_tool_answers_from_sdk(tg, client.sid, before_r), TG_WAIT, 0.05)
     assert sdk_answers == {"Which layout?": "/custom/path"}
     assert wait_for(lambda: _resolution_for(tg, alert["id"]), TG_WAIT, 0.03) is not None
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid, call["params"]["text"] + "\n\nAnswered: /custom/path")
+    wait_deleted(tg.telegram, mid)
+    wait_deleted(tg.telegram, slash_upd["message"]["message_id"])
+    assert edited_to(tg.telegram, mid) == []
     tg_quiet()
     assert not any("/help" in c["params"].get("text", "") for c in tg.telegram.sent(CHAT)[before_reply:])
 
@@ -472,7 +469,8 @@ def test_d7_multi_question_sequential_flow_and_double_tap(tg):
     assert _tg_state(tg).get("ask_tool_answers", {}).get(alert["id"]) == {"Which layout?": "Side by side"}
     assert _ask_tool_answers_from_sdk(tg, client.sid, before_r) is None
     assert _resolution_for(tg, alert["id"]) is None
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid1, call1["params"]["text"] + "\n\nAnswered: Side by side")
+    wait_deleted(tg.telegram, mid1)
+    assert edited_to(tg.telegram, mid1) == []
 
     assert call2["params"]["message_thread_id"] == 101
     assert call2["params"]["text"] == (
@@ -494,21 +492,13 @@ def test_d7_multi_question_sequential_flow_and_double_tap(tg):
     tg_quiet()
     assert [c for c in tg.telegram.sent(CHAT)[before_dup:] if "[question 2/2]" in c["params"].get("text", "")] == []
 
-    # Answer Q2 via button "0" ("Lint") -> submits BOTH answers in one control.answer_question call
+    # Answer Q2 via button "0" ("Lint") -> submits BOTH answers in one control.answer_question call and deletes mid2 (D8)
     tg.telegram.press(CHAT, mid2, "0")
     sdk_answers = wait_for(lambda: _ask_tool_answers_from_sdk(tg, client.sid, before_r), TG_WAIT, 0.05)
     assert sdk_answers == {"Which layout?": "Side by side", "Which checks?": "Lint"}
     assert wait_for(lambda: _resolution_for(tg, alert["id"]), TG_WAIT, 0.03) is not None
-    assert wait_for(
-        lambda: any(
-            t.startswith(call2["params"]["text"] + "\n\nAnswered: ") and "Lint" in t.split("\n\nAnswered: ", 1)[1]
-            for t in edited_to(tg.telegram, mid2)
-        ),
-        TG_WAIT,
-        0.05,
-    ), edited_to(tg.telegram, mid2)
-    edits_m2 = [c for c in tg.telegram.of("editMessageText") if int(c["params"].get("message_id", -1)) == mid2]
-    assert markup_of(edits_m2[-1]["params"]) == {"inline_keyboard": []}
+    wait_deleted(tg.telegram, mid2)
+    assert edited_to(tg.telegram, mid2) == []
     assert wait_for(lambda: alert["id"] not in _tg_state(tg).get("ask_tool_answers", {}), TG_WAIT, 0.03)
 
 
@@ -523,18 +513,20 @@ def test_d7_multi_question_answered_via_other_and_reply(tg):
     before_r = len(result_files(tg, client.sid))
 
     tg.sdk_op(client.sid, {"op": "ask", "tool_use_id": "toolu_multi2", "questions": TWO_QUESTIONS}, wait=False)
-    [call1] = wait_sent(tg.telegram, lambda t: "[question 1/2]" in t, timeout=TG_WAIT, after=before_s)
+    [_] = wait_sent(tg.telegram, lambda t: "[question 1/2]" in t, timeout=TG_WAIT, after=before_s)
     mid1 = delivered_id(tg.telegram, lambda t: "[question 1/2]" in t, after=before_d)
     saved_card(tg, mid1)
 
     after_q1_s = len(tg.telegram.sent(CHAT))
     after_q1_d = len(tg.telegram.delivered)
-    tg.telegram.message(CHAT, "Cards", reply_to=mid1)
+    u1_upd = tg.telegram.message(CHAT, "Cards", reply_to=mid1)
 
     [call2] = wait_sent(tg.telegram, lambda t: "[question 2/2]" in t, timeout=TG_WAIT, after=after_q1_s)
     mid2 = delivered_id(tg.telegram, lambda t: "[question 2/2]" in t, after=after_q1_d)
     saved_card(tg, mid2)
-    expect_edit(tg.telegram, mid1, call1["params"]["text"] + "\n\nAnswered: Cards")
+    wait_deleted(tg.telegram, mid1)
+    wait_deleted(tg.telegram, u1_upd["message"]["message_id"])
+    assert edited_to(tg.telegram, mid1) == []
 
     before_p = len(tg.telegram.sent(CHAT))
     before_pd = len(tg.telegram.delivered)
@@ -542,21 +534,14 @@ def test_d7_multi_question_answered_via_other_and_reply(tg):
     assert wait_for(lambda: prompts(tg.telegram, after=before_p), TG_WAIT, 0.03)
     prompt_mid = delivered_id(tg.telegram, lambda t: t.startswith(OTHER_PROMPT), after=before_pd)
     saved_card(tg, prompt_mid)
-    tg.telegram.message(CHAT, "Lint, Tests", reply_to=prompt_mid)
+    u2_upd = tg.telegram.message(CHAT, "Lint, Tests", reply_to=prompt_mid)
 
     sdk_answers = wait_for(lambda: _ask_tool_answers_from_sdk(tg, client.sid, before_r), TG_WAIT, 0.05)
     assert sdk_answers == {"Which layout?": "Cards", "Which checks?": "Lint, Tests"}
-    assert wait_for(
-        lambda: any(
-            t.startswith(call2["params"]["text"] + "\n\nAnswered: ")
-            and "Lint, Tests" in t.split("\n\nAnswered: ", 1)[1]
-            for t in edited_to(tg.telegram, mid2)
-        ),
-        TG_WAIT,
-        0.05,
-    ), edited_to(tg.telegram, mid2)
-    edits_other2 = [c for c in tg.telegram.of("editMessageText") if int(c["params"].get("message_id", -1)) == mid2]
-    assert markup_of(edits_other2[-1]["params"]) == {"inline_keyboard": []}
+    wait_deleted(tg.telegram, mid2)
+    wait_deleted(tg.telegram, prompt_mid)
+    wait_deleted(tg.telegram, u2_upd["message"]["message_id"])
+    assert edited_to(tg.telegram, mid2) == edited_to(tg.telegram, prompt_mid) == []
 
 
 # ---- D8: Board-side answer (edit in place), /questions, stale/cancelled cleanup, legacy non-SDK fallback
@@ -573,7 +558,7 @@ def test_d8_board_answer_edits_card_in_place_clears_partial_and_stale_tap_clears
     before_s1 = len(tg.telegram.sent(CHAT))
     before_d1 = len(tg.telegram.delivered)
     tg.sdk_op(client.sid, {"op": "ask", "tool_use_id": "toolu_brd1", "questions": SINGLE_LAYOUT_QUESTION}, wait=False)
-    [call1] = wait_sent(tg.telegram, lambda t: "Which layout?" in t, timeout=TG_WAIT, after=before_s1)
+    [_] = wait_sent(tg.telegram, lambda t: "Which layout?" in t, timeout=TG_WAIT, after=before_s1)
     mid1 = delivered_id(tg.telegram, lambda t: "Which layout?" in t, after=before_d1)
     saved_card(tg, mid1)
     alert1 = wait_for(lambda: _ask_alert(tg, "toolu_brd1"), TG_WAIT, 0.03)
@@ -583,8 +568,8 @@ def test_d8_board_answer_edits_card_in_place_clears_partial_and_stale_tap_clears
     assert st == 200, body
     res1 = wait_for(lambda: _resolution_for(tg, alert1["id"]), TG_WAIT, 0.03)
     assert res1 is not None and (res1.get("resolution") or {}).get("telegram_message") is None
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid1, call1["params"]["text"] + "\n\nAnswered on board: Side by side")
-    assert deletes_for(tg.telegram, mid1) == []
+    wait_deleted(tg.telegram, mid1)
+    assert edited_to(tg.telegram, mid1) == []
     assert wait_for(lambda: tg.board()["sessions"][n]["status"] == "idle", TG_WAIT, 0.05)
 
     # Stale tap replies "Already answered" and clears buttons via editMessageReplyMarkup
@@ -593,7 +578,7 @@ def test_d8_board_answer_edits_card_in_place_clears_partial_and_stale_tap_clears
     assert _callback_text(tg.telegram, stale_ans) == "Already answered"
     assert wait_for(lambda: _reply_markup_clears_for(tg.telegram, mid1, after=before_rm), TG_WAIT, 0.03)
 
-    # 2. Multi-question with partial Q1 answered in Telegram, then board answers both -> edits Q2 card in place, clears ask_tool_answers
+    # 2. Multi-question with partial Q1 answered in Telegram, then board answers both -> deletes Q2 card, clears ask_tool_answers
     before_s2 = len(tg.telegram.sent(CHAT))
     before_d2 = len(tg.telegram.delivered)
     tg.sdk_op(client.sid, {"op": "ask", "tool_use_id": "toolu_brd2", "questions": TWO_QUESTIONS}, wait=False)
@@ -606,9 +591,10 @@ def test_d8_board_answer_edits_card_in_place_clears_partial_and_stale_tap_clears
     after_q1_s = len(tg.telegram.sent(CHAT))
     after_q1_d = len(tg.telegram.delivered)
     tg.telegram.press(CHAT, mid_q1, "0")
-    [call_q2] = wait_sent(tg.telegram, lambda t: "[question 2/2]" in t, timeout=TG_WAIT, after=after_q1_s)
+    [_] = wait_sent(tg.telegram, lambda t: "[question 2/2]" in t, timeout=TG_WAIT, after=after_q1_s)
     mid_q2 = delivered_id(tg.telegram, lambda t: "[question 2/2]" in t, after=after_q1_d)
     saved_card(tg, mid_q2)
+    wait_deleted(tg.telegram, mid_q1)
     assert alert2["id"] in _tg_state(tg).get("ask_tool_answers", {})
 
     st2, body2 = post(
@@ -617,17 +603,8 @@ def test_d8_board_answer_edits_card_in_place_clears_partial_and_stale_tap_clears
         {"answers": {"Which layout?": "Table", "Which checks?": "Tests"}},
     )
     assert st2 == 200, body2
-    assert wait_for(
-        lambda: any(
-            t.startswith(call_q2["params"]["text"] + "\n\nAnswered on board")
-            for t in edited_to(tg.telegram, mid_q2)
-        ),
-        TG_WAIT,
-        0.05,
-    ), edited_to(tg.telegram, mid_q2)
-    edits_q2 = [c for c in tg.telegram.of("editMessageText") if int(c["params"].get("message_id", -1)) == mid_q2]
-    assert markup_of(edits_q2[-1]["params"]) == {"inline_keyboard": []}
-    assert deletes_for(tg.telegram, mid_q2) == []
+    wait_deleted(tg.telegram, mid_q2)
+    assert edited_to(tg.telegram, mid_q2) == []
     assert wait_for(lambda: alert2["id"] not in _tg_state(tg).get("ask_tool_answers", {}), TG_WAIT, 0.03)
 
 
@@ -650,24 +627,15 @@ def test_d8_session_stop_edits_card_cancelled_and_stale_tap_clears_buttons(tg):
     after_q1_s = len(tg.telegram.sent(CHAT))
     after_q1_d = len(tg.telegram.delivered)
     tg.telegram.press(CHAT, mid1, "0")
-    [call2] = wait_sent(tg.telegram, lambda t: "[question 2/2]" in t, timeout=TG_WAIT, after=after_q1_s)
+    [_] = wait_sent(tg.telegram, lambda t: "[question 2/2]" in t, timeout=TG_WAIT, after=after_q1_s)
     mid2 = delivered_id(tg.telegram, lambda t: "[question 2/2]" in t, after=after_q1_d)
     saved_card(tg, mid2)
     assert alert["id"] in _tg_state(tg).get("ask_tool_answers", {})
 
     assert post(tg, f"/api/sessions/{n}/stop", {})[0] == 200
     assert wait_for(lambda: _resolution_for(tg, alert["id"]), TG_WAIT, 0.05) is not None
-    assert wait_for(
-        lambda: any(
-            t in (call2["params"]["text"] + "\n\nCancelled", call2["params"]["text"] + "\n\nAnswered on board")
-            for t in edited_to(tg.telegram, mid2)
-        ),
-        TG_WAIT,
-        0.05,
-    ), edited_to(tg.telegram, mid2)
-    edits = [c for c in tg.telegram.of("editMessageText") if int(c["params"].get("message_id", -1)) == mid2]
-    assert markup_of(edits[-1]["params"]) == {"inline_keyboard": []}
-    assert deletes_for(tg.telegram, mid2) == []
+    wait_deleted(tg.telegram, mid2)
+    assert edited_to(tg.telegram, mid2) == []
     assert wait_for(lambda: alert["id"] not in _tg_state(tg).get("ask_tool_answers", {}), TG_WAIT, 0.03)
 
     before_rm = len(tg.telegram.of("editMessageReplyMarkup"))
@@ -787,8 +755,8 @@ def test_d8b_driver_permission_board_answer_cancel_and_stale_click(tg, monkeypat
     qid_a = q_a["data"]["driver_question_id"]
     qtext_a = q_a["data"]["questions"][0]["question"]
     assert post(tg, f"/api/sessions/{name}/questions/{qid_a}/answer", {"answers": {qtext_a: "Allow"}})[0] == 200
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid_a, call_a["params"]["text"] + "\n\nAnswered on board: Allow")
-    assert deletes_for(tg.telegram, mid_a) == []
+    wait_deleted(tg.telegram, mid_a)
+    assert edited_to(tg.telegram, mid_a) == []
 
     # Stale click on closed permission card replies cleanly and clears buttons via editMessageReplyMarkup
     before_rm = len(tg.telegram.of("editMessageReplyMarkup"))
@@ -796,7 +764,7 @@ def test_d8b_driver_permission_board_answer_cancel_and_stale_click(tg, monkeypat
     assert _callback_text(tg.telegram, stale_p) is not None
     assert wait_for(lambda: _reply_markup_clears_for(tg.telegram, mid_a, after=before_rm), TG_WAIT, 0.03)
 
-    # 2. Cancelled via serverRequest/resolved -> editMessageText with "\n\nCancelled" and empty keyboard
+    # 2. Cancelled via serverRequest/resolved -> deletes card (D6)
     before_s2 = len(tg.telegram.sent(CHAT))
     before_d2 = len(tg.telegram.delivered)
     codex_op(
@@ -815,7 +783,7 @@ def test_d8b_driver_permission_board_answer_cancel_and_stale_click(tg, monkeypat
             },
         },
     )
-    [call_c] = wait_sent(tg.telegram, lambda t: "git push origin main" in t, timeout=TG_WAIT, after=before_s2)
+    [_] = wait_sent(tg.telegram, lambda t: "git push origin main" in t, timeout=TG_WAIT, after=before_s2)
     mid_c = delivered_id(tg.telegram, lambda t: "git push origin main" in t, after=before_d2)
     saved_card(tg, mid_c)
 
@@ -828,25 +796,25 @@ def test_d8b_driver_permission_board_answer_cancel_and_stale_click(tg, monkeypat
             "params": {"threadId": "__SELF__", "requestId": "req-d8b-cancel"},
         },
     )
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid_c, call_c["params"]["text"] + "\n\nCancelled")
-    assert deletes_for(tg.telegram, mid_c) == []
+    wait_deleted(tg.telegram, mid_c)
+    assert edited_to(tg.telegram, mid_c) == []
 
     codex_release(tg, tid)
 
 
 @needs_screen
 def test_d8b_ask_user_board_and_telegram_outcomes_and_stale_clicks(tg):
-    """D8b: ask_user board answer/dismiss edit in place with 'Answered on board: ...' / 'Dismissed on board'; Telegram keeps 'Answered: ...' / 'Dismissed'; stale press/other/dismiss clear buttons."""
+    """D5, D16: ask_user board/Telegram answer/dismiss delete cards with zero editMessageText calls; stale press/other/dismiss clear buttons."""
     start_tg(tg)
     link(tg)
     _, _, client = mcp_session(tg, name="w1")
 
-    # 1. Board answer -> "\n\nAnswered on board: One" + empty keyboard, no delete
-    qid1, call1, mid1 = question_message(tg, client, "Board answered?", ["One", "Two"])
+    # 1. Board answer -> deletes card
+    qid1, _, mid1 = question_message(tg, client, "Board answered?", ["One", "Two"])
     saved_card(tg, mid1)
     mark_closed(tg, qid1, "api-answer", "One")
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid1, call1["params"]["text"] + "\n\nAnswered on board: One")
-    assert deletes_for(tg.telegram, mid1) == []
+    wait_deleted(tg.telegram, mid1)
+    assert edited_to(tg.telegram, mid1) == []
 
     # Stale press, ask_other, and dismiss on closed card all reply cleanly without mutating state AND clear buttons
     for data in ("0", "other", "dismiss"):
@@ -856,29 +824,31 @@ def test_d8b_ask_user_board_and_telegram_outcomes_and_stale_clicks(tg):
         assert wait_for(lambda: _reply_markup_clears_for(tg.telegram, mid1, after=before_rm), TG_WAIT, 0.03)
     assert user_answers(tg, qid1) == ["One"]
 
-    # 2. Board dismiss -> "\n\nDismissed on board" + empty keyboard, no delete
-    qid2, call2, mid2 = question_message(tg, client, "Board dismissed?", ["One", "Two"])
+    # 2. Board dismiss -> deletes card
+    qid2, _, mid2 = question_message(tg, client, "Board dismissed?", ["One", "Two"])
     saved_card(tg, mid2)
     mark_closed(tg, qid2, "dismiss")
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid2, call2["params"]["text"] + "\n\nDismissed on board")
-    assert deletes_for(tg.telegram, mid2) == []
+    wait_deleted(tg.telegram, mid2)
+    assert edited_to(tg.telegram, mid2) == []
 
-    # 3. Telegram answer -> "\n\nAnswered: Two" + empty keyboard
-    _, call3, mid3 = question_message(tg, client, "TG answered?", ["One", "Two"])
+    # 3. Telegram answer -> deletes card
+    _, _, mid3 = question_message(tg, client, "TG answered?", ["One", "Two"])
     saved_card(tg, mid3)
     tg.telegram.press(CHAT, mid3, "1")
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid3, call3["params"]["text"] + "\n\nAnswered: Two")
+    wait_deleted(tg.telegram, mid3)
+    assert edited_to(tg.telegram, mid3) == []
 
-    # 4. Telegram dismiss -> "\n\nDismissed" + empty keyboard
-    _, call4, mid4 = question_message(tg, client, "TG dismissed?", ["One", "Two"])
+    # 4. Telegram dismiss -> deletes card
+    _, _, mid4 = question_message(tg, client, "TG dismissed?", ["One", "Two"])
     saved_card(tg, mid4)
     tg.telegram.press(CHAT, mid4, "dismiss")
-    _expect_edit_explicit_empty_keyboard(tg.telegram, mid4, call4["params"]["text"] + "\n\nDismissed")
+    wait_deleted(tg.telegram, mid4)
+    assert edited_to(tg.telegram, mid4) == []
 
 
 @needs_screen
 def test_d8b_manager_approval_board_vs_telegram_legacy_int_and_stale_click(tg):
-    """D8b: manager approvals store {message_id, text}, edit in place on board/Telegram allow/deny, support legacy int fallback, and clear buttons on stale click."""
+    """D9, D16: manager approvals store {message_id, text}, delete on board/Telegram allow/deny, delete legacy int entries across restart and store {message_id, cleaned: True}, and clear buttons on stale click."""
     start_tg(tg)
     link(tg)
     fake = tg.telegram
@@ -897,7 +867,7 @@ def test_d8b_manager_approval_board_vs_telegram_legacy_int_and_stale_click(tg):
         assert got is not None, (marker, fake.delivered[prior:])
         return got
 
-    # 1. session_start Allowed on board -> "\n\nAllowed on board" + empty keyboard, persisted {message_id, text}
+    # 1. session_start Allowed on board -> deletes card, persisted cleaned=True
     prior1 = len(fake.delivered)
     req1 = tools.call("start_session", **{**MINIMAL, "name": "brd-allowed"})["request_id"]
     mid1, text1, kb1 = _wait_mgr_card(prior1, "brd-allowed")
@@ -906,7 +876,9 @@ def test_d8b_manager_approval_board_vs_telegram_legacy_int_and_stale_click(tg):
 
     assert decide_manager(tg, req1, "allow")[0] == 200
     manager_terminal(tg, req1, "started")
-    _expect_edit_explicit_empty_keyboard(fake, mid1, text1 + "\n\nAllowed on board")
+    wait_deleted(fake, mid1)
+    assert edited_to(fake, mid1) == []
+    assert wait_for(lambda: _tg_state(tg)["manager_cards"][req1].get("cleaned") is True, TG_WAIT, 0.05)
 
     # Stale click on already-decided manager card replies cleanly without mutating state AND clears buttons
     before_rm = len(fake.of("editMessageReplyMarkup"))
@@ -914,16 +886,17 @@ def test_d8b_manager_approval_board_vs_telegram_legacy_int_and_stale_click(tg):
     assert _callback_text(fake, stale_m) is not None
     assert wait_for(lambda: _reply_markup_clears_for(fake, mid1, after=before_rm), TG_WAIT, 0.03)
 
-    # 2. session_start Denied on board -> "\n\nDenied on board" + empty keyboard
+    # 2. session_start Denied on board -> deletes card
     prior2 = len(fake.delivered)
     req2 = tools.call("start_session", **{**MINIMAL, "name": "brd-denied"})["request_id"]
-    mid2, text2, _ = _wait_mgr_card(prior2, "brd-denied")
+    mid2, _, _ = _wait_mgr_card(prior2, "brd-denied")
     assert wait_for(lambda: req2 in _tg_state(tg).get("manager_cards", {}), TG_WAIT, 0.05)
     assert decide_manager(tg, req2, "deny")[0] == 200
     manager_terminal(tg, req2, "denied")
-    _expect_edit_explicit_empty_keyboard(fake, mid2, text2 + "\n\nDenied on board")
+    wait_deleted(fake, mid2)
+    assert edited_to(fake, mid2) == []
 
-    # 3. peer_graph Allowed on Telegram -> "\n\nAllowed" + empty keyboard; Denied on Telegram -> "\n\nDenied" + empty keyboard
+    # 3. peer_graph Allowed/Denied on Telegram -> deletes card
     mcp_session(tg, "worker-a")
     mcp_session(tg, "worker-b")
     edge(tg, "creator", "worker-a")
@@ -931,19 +904,21 @@ def test_d8b_manager_approval_board_vs_telegram_legacy_int_and_stale_click(tg):
     manager_policy(tg, PEERS, "ask")
     prior3 = len(fake.delivered)
     req3 = tools.call("set_pair", **WORKERS)["request_id"]
-    mid3, text3, kb3 = _wait_mgr_card(prior3, "worker-a")
+    mid3, _, kb3 = _wait_mgr_card(prior3, "worker-a")
     fake.press(CHAT, mid3, kb3["Allow"])
     manager_terminal(tg, req3, "applied")
-    _expect_edit_explicit_empty_keyboard(fake, mid3, text3 + "\n\nAllowed")
+    wait_deleted(fake, mid3)
+    assert edited_to(fake, mid3) == []
 
     prior4 = len(fake.delivered)
     req4 = tools.call("set_pair", **{**WORKERS, "action": "remove"})["request_id"]
-    mid4, text4, kb4 = _wait_mgr_card(prior4, "worker-a")
+    mid4, _, kb4 = _wait_mgr_card(prior4, "worker-a")
     fake.press(CHAT, mid4, kb4["Deny"])
     manager_terminal(tg, req4, "denied")
-    _expect_edit_explicit_empty_keyboard(fake, mid4, text4 + "\n\nDenied")
+    wait_deleted(fake, mid4)
+    assert edited_to(fake, mid4) == []
 
-    # 4. Legacy int manager_cards entry across restart falls back to editMessageReplyMarkup({"inline_keyboard": []})
+    # 4. Legacy int manager_cards entry across restart is deleted via deleteMessage and stored as {message_id, cleaned: True} (D9)
     prior5 = len(fake.delivered)
     req5 = tools.call("start_session", **{**MINIMAL, "name": "legacy-int-worker"})["request_id"]
     mid5, _, _ = _wait_mgr_card(prior5, "legacy-int-worker")
@@ -955,7 +930,10 @@ def test_d8b_manager_approval_board_vs_telegram_legacy_int_and_stale_click(tg):
     tg_json.write_text(json.dumps(saved))
     start_tg(tg)
 
-    before_rm5 = len(fake.of("editMessageReplyMarkup"))
     assert decide_manager(tg, req5, "deny")[0] == 200
     manager_terminal(tg, req5, "denied")
-    assert wait_for(lambda: _reply_markup_clears_for(fake, mid5, after=before_rm5), TG_WAIT, 0.05)
+    wait_deleted(fake, mid5)
+    assert edited_to(fake, mid5) == []
+    assert wait_for(
+        lambda: _tg_state(tg)["manager_cards"][req5] == {"message_id": mid5, "cleaned": True}, TG_WAIT, 0.05
+    )

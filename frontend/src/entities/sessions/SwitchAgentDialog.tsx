@@ -126,15 +126,14 @@ export function SwitchAgentDialog(props: {
   const busy = session.status === 'busy';
   const source = fromDriver ?? session.driver;
   const limited = !!capabilities && Object.keys(capabilities).length > 0;
+  const available = api.availableCapabilities(capabilities, sessions);
   const drivers: readonly api.AnyDriver[] = child
-    ? ['antigravity', 'claude', 'codex']
-    : api.ALL_DRIVERS.filter((d) => d !== source && (!limited || Object.hasOwn(capabilities, d)));
+    ? api.DRIVERS.filter((driver) => available[driver])
+    : api.DRIVERS.filter((d) => d !== source && (!limited || Object.hasOwn(capabilities, d)));
   const catalog = driver ? driverModels?.[driver] : undefined;
   const supports = (cap: 'set_effort' | 'set_model') =>
-    driver !== undefined &&
-    (capabilities?.[driver]?.[cap] ??
-      Object.values(sessions ?? {}).some((row) => row.driver === driver && api.can(row, cap)));
-  const hasModel = !!child || supports('set_model');
+    driver !== undefined && available[driver]?.[cap] === true;
+  const hasModel = supports('set_model');
   const hasEffort = supports('set_effort');
   const stopped = !running || !!reloading;
   const allowed = child

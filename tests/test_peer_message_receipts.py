@@ -226,8 +226,18 @@ def test_unsupported_peer_input_does_not_get_queued(inproc, monkeypatch):
     """D2: a recipient without peer input must refuse before durable acceptance."""
     inproc.start_server()
     server = inproc._server
+    from flotilla.server import driver_capabilities as _driver_capabilities
+
     add_session(server, inproc.base, "sender")
     add_session(server, inproc.base, "receiver", driver="opencode")
+    monkeypatch.setattr(
+        "flotilla.server.driver_capabilities",
+        lambda d: (
+            {**_driver_capabilities(d), "peer_input": False}
+            if d == "opencode"
+            else _driver_capabilities(d)
+        ),
+    )
     save_edges(inproc.home, [["sender", "receiver"]])
     monkeypatch.setattr(server, "poll", AsyncMock())
     with pytest.raises(RuntimeError, match="peer"):

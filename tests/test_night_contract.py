@@ -169,8 +169,9 @@ def assert_ask_user_only_contract(text: str) -> None:
     assert "you have `AskUserQuestion`, use it" not in asking, asking
     assert "it waits for the answer" not in asking, asking
     bullets = [line.strip() for line in asking.splitlines() if line.strip().startswith(("* ", "- "))]
-    b1, redirect, b2 = bullets
+    b1, redirect, dismiss, b2 = bullets
     assert "question redirection" in redirect and "manager" in redirect and "ask_user" in redirect
+    assert "dismiss_question" in dismiss and "ask_user" in dismiss
     assert "ask_user(question, options)" in b1, b1
     assert "keep working" in b1.lower(), b1
     assert "never" in b1.lower() and "AskUserQuestion" in b1 and "ask_question" in b1, b1

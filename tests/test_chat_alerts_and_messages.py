@@ -535,8 +535,11 @@ def test_d8_presentation_does_not_close_pending_tool_or_mark_anything_read(board
     assert _new_msg_alerts(board._server, ALPHA) == unread_alerts
 
 
-def test_d9_opencode_alerts_work_without_enabling_peer_delivery(inproc):
+def test_d9_opencode_alerts_work_without_enabling_peer_delivery(inproc, monkeypatch):
     """Allow board alert history on a driver whose peer-input capability is false."""
+    from flotilla.drivers import DRIVERS
+
+    monkeypatch.setitem(DRIVERS["opencode"].CAPABILITIES, "peer_input", False)
     inproc.start_server()
     add(
         inproc,

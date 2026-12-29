@@ -130,7 +130,7 @@ ALERT_SPECS = {
     "run": AlertKindSpec(
         check_eligibility=True, also_to_session=True, wakes_session=True
     ),
-    AGENT_ALERT: AlertKindSpec(),
+    AGENT_ALERT: AlertKindSpec(telegram_topic="Agent alerts"),
     "bug_report": AlertKindSpec(telegram_default=False),
     "resource": AlertKindSpec(await_attribution=True, also_to_session=True),
     "oom_kill": AlertKindSpec(also_to_session=True),

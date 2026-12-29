@@ -971,6 +971,7 @@ def _close_question(board: dict, event: dict) -> None:
             question["message_id"] = event["message_id"]
     else:
         question["dismissed_ts"] = event["ts"]
+        question.update(_optional(event, "dismissed_by dismiss_reason"))
     if "telegram_message" in event:
         question["telegram_message"] = event["telegram_message"]
 

@@ -28,7 +28,7 @@ from flotilla import control
 from flotilla.coordination import tool_ops
 from flotilla.control import Refused
 
-TARGETS = ("claude", "antigravity", "codex")
+TARGETS = ("claude", "antigravity", "codex", "opencode")
 URL = "/api/settings"
 
 
@@ -53,7 +53,7 @@ def test_initial_settings(tmp_path, monkeypatch, legacy):
 def test_replace_and_replay(tmp_path, monkeypatch):
     """D2: Trim opaque IDs, preserve omitted fields and replace the entire map."""
     server, client, _ = _make_app(tmp_path, monkeypatch)
-    models = {"claude": "c1", "codex": "x1", "antigravity": "a1"}
+    models = {"claude": "c1", "codex": "x1", "antigravity": "a1", "opencode": "p/a"}
 
     def check(response, expected):
         """Check the complete delegate settings response."""
@@ -93,7 +93,7 @@ def test_replace_and_replay(tmp_path, monkeypatch):
     "bad",
     [
         {"delegate_models": value}
-        for value in ({"opencode": "o"}, {"codex": " "}, {"claude": 1}, None)
+        for value in ({"unknown": "o"}, {"codex": " "}, {"claude": 1}, None)
     ]
     + [{"delegate_codebase_memory": value} for value in (1, "false")],
 )
@@ -246,7 +246,7 @@ def test_launch_precedence(parent, target, model, default, explicit, effort):
         defaults = {target: default} if default else {}
         async with caller(path, parent, model, effort, defaults) as pair:
             inherited = model if parent == target and explicit is None else None
-            expected_effort = effort if inherited and target != "antigravity" else None
+            expected_effort = effort if inherited and target in ("claude", "codex") else None
             args = {"model": f" {explicit} "} if explicit else {}
             request = await launch(
                 *pair,
@@ -302,8 +302,8 @@ def test_gate_and_target(tmp_path):
     async def scenario():
         async with caller(tmp_path) as (server, fake):
             assert await tool_ops.call_delegate(
-                server, "w1", {"prompt": "inspect", "driver": "opencode"}
-            ) == (2, "driver must be one of claude, antigravity, codex")
+                server, "w1", {"prompt": "inspect", "driver": "unknown"}
+            ) == (2, "driver must be one of claude, antigravity, codex, opencode")
             server.log.append(
                 {"type": "setting", "key": "delegate_agy", "value": False}
             )

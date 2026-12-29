@@ -1,6 +1,6 @@
 [project]
 name = "flotilla"
-version = "0.1.0"
+version = "0.1.1"
 description = "Agent sessions with a board (Claude Agent SDK, Antigravity ACP, Codex, OpenCode)"
 license = "AGPL-3.0-only"
 authors = [{ name = "Oleh Skip" }]

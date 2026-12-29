@@ -34,7 +34,7 @@ LONG = 200
 # ask_user: M14; messages: mcp-messages; runs/track_run/untrack_run: tracked-runs; delegate*: delegate; watch*: server-watchers
 COMMON_TOOLS = [
     "ack", "add_workspace_fact", "alert_user", "answer", "ask", "ask_user", "delegate",
-    "delegate_result", "delegate_send", "delegate_stop", "delegates", "describe_process",
+    "delegate_result", "delegate_send", "delegate_stop", "delegates", "describe_process", "dismiss_question",
     "inbox", "messages", "peers", "processes", "refuse", "report_flotilla_bug", "request_secret", "runs", "tell",
     "track_run", "untrack_run", "unwatch", "watch", "watches", "whoami", "workspace_facts",
     "worktree_create", "worktree_list", "worktree_remove",
@@ -43,7 +43,7 @@ MANAGER_CONTROL_TOOLS = [
     "compact_session", "interrupt_session", "reload_session", "rename_session",
     "resume_session", "set_session_guardrails", "set_session_model_effort", "set_session_summary", "stop_session",
 ]
-MANAGER_ACTION_TOOLS = sorted(["set_pair", "start_session", *MANAGER_CONTROL_TOOLS])
+MANAGER_ACTION_TOOLS = sorted(["forget_session", "set_pair", "start_session", *MANAGER_CONTROL_TOOLS])
 MANAGER_TOOLS = sorted(COMMON_TOOLS + ["board", "session", "task", "workspaces", *MANAGER_ACTION_TOOLS])
 
 
@@ -510,3 +510,18 @@ def test_mcp_tools_handshake_discover_then_initialize(mc):
     finally:
         process.stdin.close()
         process.wait(10)
+
+
+def test_dismiss_own_question_over_mcp(mc):
+    """D2/D3. Close a real ask_user question through the session's MCP client."""
+    start(mc)
+    name, _, client = mcp_session(mc)
+    qid = client.call("ask_user", question="Which report?")["id"]
+    result = client.call("dismiss_question", id=qid, reason="  Peer replied  ")
+    [event] = events_of(mc, "user_question_dismissed")
+    assert result["id"] == qid
+    assert result["dismissed_ts"] == event["ts"]
+    assert result["dismissed_by"] == "session"
+    assert result["dismiss_reason"] == "Peer replied"
+    assert mc.get_json("/api/user-questions?open=1") == []
+    assert mc.get_json(f"/api/sessions/{name}/queue") == []

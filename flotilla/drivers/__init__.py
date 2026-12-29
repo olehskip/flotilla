@@ -19,4 +19,6 @@ RATE_LIMIT_PREFIXES = {
     for name, cls in DRIVERS.items()
     if cls.RATE_LIMIT_PREFIX
 }
-type DelegateClient = AcpDelegateClient | ClaudeDelegateClient | CodexDelegateClient
+type DelegateClient = (
+    AcpDelegateClient | ClaudeDelegateClient | CodexDelegateClient | OpenCodeDriver
+)

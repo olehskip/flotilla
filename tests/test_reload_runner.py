@@ -106,13 +106,32 @@ def peer_call(flotilla, sid, name, args):
     return error, text if error else json.loads(text)
 
 
+def settle_edge(flotilla, a, b):
+    """Add a graph pair and wait until both sessions have finished its graph-alert turn."""
+    edge(flotilla, a, b)
+    for recipient, other in ((a, b), (b, a)):
+        needle = f"You can now message {other}"
+        assert wait_for(
+            lambda r=recipient, n=needle: any(
+                kind == "assistant" and n in text
+                for kind, text in chat_text(flotilla, r)
+            ),
+            15,
+            0.1,
+        ), chat_text(flotilla, recipient)
+        assert (
+            flotilla.wait_session(recipient, {"status": "idle"}, timeout=15)["status"]
+            == "idle"
+        )
+
+
 def workers(flotilla):
     """Start a worker and its permitted peer on a private graph."""
     start(flotilla)
     no_default_edges(flotilla)
     name, sid = sdk_new(flotilla, name="worker")
     peer, peer_sid = sdk_new(flotilla, name="peer")
-    edge(flotilla, name, peer)
+    settle_edge(flotilla, name, peer)
     return name, sid, peer, peer_sid
 
 
@@ -123,6 +142,16 @@ def pause_screen_launch(flotilla, name):
     started.unlink(missing_ok=True)
     gate.write_text("hold")
     return gate, started
+
+
+def wait_launch_paused(paused, thread, result):
+    """Wait for the reload launch gate, failing fast if reload exited early."""
+    assert wait_for(lambda: paused.exists() or not thread.is_alive(), 20, 0.05), (
+        f"Reload never launched a replacement screen (alive={thread.is_alive()}, result={result})"
+    )
+    assert paused.exists(), (
+        f"Reload ended before launching a replacement screen: {result}"
+    )
 
 
 def release_screen_launch(gate, command):
@@ -226,7 +255,7 @@ def test_reload_preserves_settings_and_identity_but_rebuilds_prompt(sdk):
     )
     original = value(fake_argv(sdk, w.s1), "--append-system-prompt")
     peer, _ = sdk_new(sdk, name="peer")
-    edge(sdk, w.name, peer)
+    settle_edge(sdk, w.name, peer)
     stable = {
         key: w.session()[key]
         for key in (
@@ -330,9 +359,7 @@ def test_reload_forwards_a_held_subagent_send_via_same_board_session(sdk):
         gate, paused = pause_screen_launch(sdk, n)
         thread, response = in_background(lambda: reload_api(sdk, n))
         try:
-            assert wait_for(paused.exists, 12, 0.05), (
-                "Reload never launched a replacement screen"
-            )
+            wait_launch_paused(paused, thread, response)
             assert inbox(sdk, sid) == []
             assert send_states(sdk, body["id"]) == []
         finally:
@@ -387,9 +414,7 @@ def test_reload_holds_messages_through_the_physical_gap(sdk):
     gate, paused = pause_screen_launch(sdk, name)
     thread, result = in_background(lambda: reload_api(sdk, name))
     try:
-        assert wait_for(paused.exists, 12, 0.05), (
-            "Reload never launched a replacement screen"
-        )
+        wait_launch_paused(paused, thread, result)
         gap = sdk.wait_session(name, {"running": False}, timeout=10)
         assert (gap["running"], gap["reloading"], gap["session_id"]) == (
             False,
@@ -462,9 +487,7 @@ def test_failed_launch_keeps_accepted_messages_for_resume_after_serve_restart(sd
     gate, paused = pause_screen_launch(sdk, name)
     thread, result = in_background(lambda: reload_api(sdk, name))
     try:
-        assert wait_for(paused.exists, 12, 0.05), (
-            "Reload never launched a replacement screen"
-        )
+        wait_launch_paused(paused, thread, result)
         assert sdk.wait_session(name, {"running": False})["running"] is False
         assert send(sdk, name, "keep this user send") == (
             200,

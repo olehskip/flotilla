@@ -35,9 +35,21 @@ def read_wire(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.endswith("}")]
 
 
+def model_options(model):
+    """Offer the same ACP selector on new, resume and live changes."""
+    return [{"id": "model", "category": "model", "type": "select", "currentValue": model,
+             "options": [{"value": "p/a", "name": "Alpha"}, {"value": "p/b", "name": "Beta"}]}]
+
+
+def last_text(prompt):
+    """Dispatch only the user block while preserving the original wire log."""
+    return next((part["text"] for part in reversed(prompt) if part["type"] == "text"), "")
+
+
 def serve(wire: Path) -> None:
     """Serve the public subset of ACP used by the tests."""
     native = None
+    fork_prompt = None
     active = None
     permission_index = 0
     shell_permissions = {}
@@ -78,13 +90,20 @@ def serve(wire: Path) -> None:
             if wire.with_suffix(".reject-init").exists():
                 send(id=req_id, error={"code": -32603, "message": "provider diagnostic OPENCODE_TEST_SECRET"})
                 continue
-            capabilities = {"loadSession": True}
+            capabilities = {"loadSession": True, "sessionCapabilities": {"fork": {}}}
             if not wire.with_suffix(".load-only").exists():
-                capabilities["sessionCapabilities"] = {"resume": {}}
+                capabilities["sessionCapabilities"]["resume"] = {}
             send(id=req_id, result={"protocolVersion": 1, "agentCapabilities": capabilities, "authMethods": []})
-        elif method in ("session/new", "session/resume", "session/load"):
+        elif method in ("session/new", "session/resume", "session/load", "session/fork"):
             cwd = params["cwd"]
-            if method == "session/new":
+            if method == "session/fork":
+                fork_prompt = next((
+                    last_text(row["params"]["prompt"])
+                    for row in reversed(read_wire(wire))
+                    if row.get("method") == "session/prompt"
+                    and row["params"]["sessionId"] == params["sessionId"]
+                ), None)
+            if method in ("session/new", "session/fork"):
                 native = "ses_" + uuid.uuid4().hex
             elif wire.with_suffix(".reject-resume").exists():
                 send(id=req_id, error={"code": -32603, "message": "provider diagnostic OPENCODE_TEST_SECRET"})
@@ -94,14 +113,21 @@ def serve(wire: Path) -> None:
                 if method == "session/load" and wire.with_suffix(".replay").exists():
                     update("user_message_chunk", content={"type": "text", "text": "first"})
                     chunk("Ack first")
-            send(id=req_id, result={"sessionId": native})
+            send(id=req_id, result={"sessionId": native, "configOptions": model_options("p/a")})
+        elif method == "session/set_config_option":
+            options = model_options(params["value"])
+            update("config_option_update", configOptions=options)
+            send(id=req_id, result={"configOptions": options})
         elif method == "session/prompt":
             if active is not None:
                 send(id=req_id, error={"code": -32000, "message": "overlapping prompt"})
                 continue
             active = req_id
-            text = "".join(part["text"] for part in params["prompt"] if part["type"] == "text")
-            if text == "edit the note":
+            text = last_text(params["prompt"])
+            if fork_prompt and text.startswith("Write a handoff for a fresh conversation"):
+                chunk("Continue from: " + fork_prompt)
+                finish()
+            elif text == "edit the note":
                 update("tool_call", toolCallId="edit-1", title=TITLE, kind="edit", status="in_progress",
                        rawInput={"filePath": "probe.txt"})
                 update("tool_call_update", toolCallId="edit-1", status="completed",
@@ -150,6 +176,8 @@ def serve(wire: Path) -> None:
                 tool = {"toolCallId": tool_id, "title": script.get("title", "Shell permission"),
                         "kind": call_kind, "status": "in_progress",
                         "rawInput": script.get("requestInput", {"command": command})}
+                if "name" in script:
+                    tool["name"] = script["name"]
                 shell_permissions[permission_id] = (active, tool_id)
                 if script.get("exitFile"):
                     threading.Thread(target=exit_when_released, args=(Path(script["exitFile"]),), daemon=True).start()
@@ -162,6 +190,18 @@ def serve(wire: Path) -> None:
                 update("tool_call", **tool)
                 send(id=f"perm-{permission_index}", method="session/request_permission",
                      params={"sessionId": native, "toolCall": tool, "options": OPTIONS})
+            elif text == "cached":
+                chunk("done")
+                send(id=active, result={"stopReason": "end_turn", "usage": {
+                    "inputTokens": 100, "outputTokens": 20, "totalTokens": 120,
+                    "cachedReadTokens": 20, "cachedWriteTokens": 4}})
+                active = None
+            elif text == "metered":
+                update("usage_update", used=119, size=1000)
+                chunk("done")
+                send(id=active, result={"stopReason": "end_turn", "usage": {
+                    "inputTokens": 100, "outputTokens": 20, "totalTokens": 120}})
+                active = None
             elif text == "hold":
                 chunk("working")
             elif text == "reject prompt":
@@ -171,6 +211,12 @@ def serve(wire: Path) -> None:
                 send(id=active, error={
                     "code": -32603,
                     "message": "Internal error: litellm.BadRequestError: fixture finish_reason content_filter SYNTH_SECRET",
+                })
+                active = None
+            elif text == "billing prompt":
+                send(id=active, error={
+                    "code": -32603,
+                    "message": "Internal error: This model is from OpenCode API, which is billed from your balance, not your Go subscription. Your balance is empty. Switch to an OpenCode Go model, or add balance: https://opencode.ai/console/org_SECRET_ORG/billing?credits=1",
                 })
                 active = None
             elif text == "refuse prompt":
@@ -211,4 +257,11 @@ def exit_when_released(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    serve(Path(sys.argv[1]))
+    if sys.argv[2:] == ["models", "--verbose"]:
+        if Path(sys.argv[1]).with_suffix(".no-models").exists():
+            sys.exit(1)
+        print("p/a")
+        print(json.dumps({"id": "a", "providerID": "p", "name": "Alpha", "limit": {"context": 1000},
+                          "cost": {"input": 1, "output": 2, "cache": {"read": 0.1, "write": 1.25}}}, indent=2))
+    else:
+        serve(Path(sys.argv[1]))

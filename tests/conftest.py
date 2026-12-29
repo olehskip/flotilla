@@ -799,8 +799,10 @@ class Flotilla:
             FLOTILLA_HARNESS=str(self.harness),
             FLOTILLA_PORT=str(self.port),
             PATH=f"{self.bin}:{os.environ.get('PATH', '')}",
-            PYTHONPATH=str(REPO),
+            PYTHONPATH=f"{LAUNCH_GATE}:{REPO}",
             PYTHON_COLORS="0",
+            FLOTILLA_TEST_OWNER_PID=str(os.getpid()),
+            FLOTILLA_TEST_OWNER_START=str(_process_start(os.getpid()) or ""),
             FLOTILLA_FRONTEND_DIST=str(self.dist),
             # no test runs the real docker: a path that does not exist, so the sampler's `docker ps` fails at once; a
             # test that needs a docker sets FLOTILLA_DOCKER itself (its extra env overrides this default)
@@ -895,7 +897,6 @@ class Flotilla:
         log = open(self.server_log, "ab")
         serve_env = self.env(**extra_env)
         if "PYTHONPATH" not in extra_env:
-            serve_env["PYTHONPATH"] = f"{LAUNCH_GATE}:{serve_env['PYTHONPATH']}"
             serve_env["FLOTILLA_TEST_LAUNCH_GATE_DIR"] = str(self.out)
         self.server = subprocess.Popen([sys.executable, "-m", "flotilla", "serve"], env=serve_env,
                                        cwd=str(REPO), stdin=subprocess.DEVNULL, stdout=log, stderr=log,

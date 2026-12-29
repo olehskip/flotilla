@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useBoard } from './board';
-import { boardRows } from './model';
+import { availableCapabilities, boardRows } from './model';
 
 const ErrorBoundary = lazy(() =>
   import('../../ui/ErrorBoundary').then((module) => ({ default: module.ErrorBoundary })),
@@ -46,7 +46,10 @@ export function NewSessionsProvider({ children }: { children: ReactNode }) {
               workspaces={workspaces.data ?? undefined}
               driverModels={board.data?.driver_models}
               defaultEfforts={board.data?.default_efforts}
-              supportsOpenCode={board.data?.driver_capabilities?.opencode !== undefined}
+              driverCapabilities={availableCapabilities(
+                board.data?.driver_capabilities,
+                board.data?.sessions,
+              )}
               refreshBoard={refresh}
             />
           </ErrorBoundary>

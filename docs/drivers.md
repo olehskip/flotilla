@@ -19,7 +19,7 @@ uv run flotilla new deepseek-test --driver opencode --dir /path/to/checkout
 Open the CLI-created session in the board to chat, answer pending tool permission
 prompts, or interrupt its current turn. Stop closes OpenCode, and Resume attaches
 to the saved OpenCode conversation ID. Flotilla records the visible transcript
-in its own state. Model selection comes from OpenCode’s configuration.
+in its own state. The board reads the model selector from ACP config options and changes it with `session/set_config_option`. A background `opencode models --verbose` lookup supplies context windows and token prices. Missing metadata leaves estimates unknown.
 
 The ACP driver keeps calls with incomplete arguments provisional by call ID. It
 records one tool use when usable `rawInput` arrives, then sends any buffered
@@ -47,12 +47,15 @@ permission prompt. Interrupt, Stop, turn end, and ACP exit cancel pending
 checks and close permission prompts. External-directory and edit requests
 that reach ACP use OpenCode’s native permission flow.
 
-When `config.codebase_memory` is enabled and `codebase-memory-mcp` is on `PATH`,
-`OpenCodeDriver.start` passes `codebase-memory-mcp` (with empty `FLOTILLA_ID`
-and `FLOTILLA_NAME`) in `mcpServers` for `session/new`, `session/resume`, and
-`session/load`; otherwise `mcpServers` is `[]` and startup succeeds normally.
-OpenCode does not consume `config.append_file`, so tools are exposed natively
-through ACP MCP descriptions.
+New, resume, load and fork attach Flotilla stdio MCP for board sessions and
+optionally codebase memory. Disposable handoffs omit the board server.
+OpenCode accepts images, peer input and headless delegates. Delegate access
+checks apply to ACP permission requests. Configure OpenCode to ask for
+restricted operations because native auto-approval bypasses ACP.
+
+Snapshots store board history and the native conversation reference. The first
+launch of a restored copy or child requests `session/fork` with its own working
+directory and servers. Keep the original in OpenCode storage for future restores.
 
 ## Startup instructions
 
@@ -61,7 +64,7 @@ through ACP MCP descriptions.
 | Claude | The Claude Code preset takes the current file as `append`. |
 | Antigravity | `session/new` takes the current file as `_meta.antigravity.systemPrompt.append`. Ordinary resume retains the creation instructions. The first resume of a child fork appends the child contract. |
 | Codex | `thread/start`, `thread/resume` and `thread/fork` take the current file as `developerInstructions`. |
-| OpenCode | New, resume and load pass the configured MCP servers only. |
+| OpenCode | The first ACP prompt includes neutral identity guidance and the contract. A child receives changed instructions once. Ordinary resume omits the block. |
 
 Without a file the driver omits the extra instructions. The task is a separate user input. The ordered board tool definitions come from `tools_for` and depend on role and delegate visibility. Runtime transport settings and provider instructions are outside this comparison.
 
@@ -134,26 +137,27 @@ Antigravity reports the ACP model catalog from session creation and resume respo
 
 ### Capabilities
 
-`streaming`, `images`, `questions`, `subagents`, `native_spawn`, `native_auto_compact`, `interrupt_subagent`, `recent_subagents`, `tasks_cover_reload_work`, `delegates`, `interrupt`, `set_model`, `set_effort`, `usage_left`, `thinking`, `compaction`, `snapshots`, `compact_clear`, `background_tool`. The page shows a feature only when its flag is true, and a missing flag counts as false.
+`streaming`, `images`, `questions`, `subagents`, `native_spawn`, `native_auto_compact`, `interrupt_subagent`, `recent_subagents`, `tasks_cover_reload_work`, `delegates`, `interrupt`, `set_model`, `set_effort`, `usage_left`, `thinking`, `compaction`, `snapshots`, `fork`, `compact_clear`, `background_tool`. The page shows a feature only when its flag is true, and a missing flag counts as false.
 
-| | claude | antigravity | codex |
-|---|---|---|---|
-| streaming, interrupt | yes | yes | yes |
-| images, set_model | yes | yes | yes |
-| questions (interactive driver prompts answered on the board; sessions use `ask_user` for agent questions) | yes (`AskUserQuestion` and guardrail prompts) | yes (ACP permission prompts) | yes (`item/tool/requestUserInput` and app-server command/file approval prompts) |
-| thinking, compaction | yes | no | yes |
-| subagents | yes | yes | no |
-| native_spawn | yes | yes | no |
-| native_auto_compact | Default, Custom %, Off | Default, Custom % | Default, Custom tokens |
-| interrupt_subagent (stop cuts off the current tool) | yes | no | no |
-| recent_subagents (count recent transcripts as active) | yes | no | no |
-| tasks_cover_reload_work (legacy tasks reply covers all reload work) | yes | no | no |
-| delegates (driver-selectable runs via flotilla tools, Agents tab) | yes | yes | yes |
-| usage_left | yes | yes (`agy -p "/usage" --output-format json`) | yes (`account/rateLimits/read`) |
-| set_effort (Claude: effort is a start option, so it reconnects resuming the conversation) | yes | no (no ACP call for it) | yes (subsequent turns) |
-| snapshots (Safe compact and restore) | yes | yes | yes |
-| compact_clear (Safe compact with a private continuation handoff) | yes | no | yes |
-| background_tool (move a running Bash or Agent call to the background) | yes | no (ACP has no such request) | no |
+| | claude | antigravity | codex | opencode |
+|---|---|---|---| --- |
+| streaming, interrupt, peer_input | yes | yes | yes | yes |
+| images, set_model | yes | yes | yes | yes |
+| questions (interactive driver prompts answered on the board; sessions use `ask_user` for agent questions) | yes (`AskUserQuestion` and guardrail prompts) | yes (ACP permission prompts) | yes (`item/tool/requestUserInput` and app-server command/file approval prompts) | yes (ACP permission prompts) |
+| thinking | yes | no | yes | yes |
+| compaction | yes | no | yes | no |
+| subagents | yes | yes | no | no |
+| native_spawn | yes | yes | no | no |
+| native_auto_compact | Default, Custom %, Off | Default, Custom % | Default, Custom tokens | no |
+| interrupt_subagent (stop cuts off the current tool) | yes | no | no | no |
+| recent_subagents (count recent transcripts as active) | yes | no | no | no |
+| tasks_cover_reload_work (legacy tasks reply covers all reload work) | yes | no | no | no |
+| delegates (driver-selectable runs via flotilla tools, Agents tab) | yes | yes | yes | yes |
+| usage_left | yes | yes (`agy -p "/usage" --output-format json`) | yes (`account/rateLimits/read`) | no |
+| set_effort (Claude: effort is a start option, so it reconnects resuming the conversation) | yes | no (no ACP call for it) | yes (subsequent turns) | no |
+| snapshots, fork (Safe compact and restore) | yes | yes | yes | yes |
+| compact_clear (Safe compact with a private continuation handoff) | yes | no | yes | yes |
+| background_tool (move a running Bash or Agent call to the background) | yes | no (ACP has no such request) | no | no |
 
 **Native agent settings.** A driver exposes `NATIVE_AUTO_COMPACT` with its allowed modes,
 unit and range. Claude sends Custom and Off through the SDK startup settings overlay.
@@ -277,7 +281,7 @@ Serve applies the board tool output limit for both transports. Large results arr
 
 After a successful launch the driver retains the supplied MCP names and appendix channel.
 Claude uses `system_prompt.append`, Codex uses `developerInstructions` and Antigravity uses
-`_meta.antigravity.systemPrompt.append`. OpenCode and Antigravity delegate loads report
+`_meta.antigravity.systemPrompt.append`. OpenCode uses `session/prompt` for pending instructions. Ordinary OpenCode resumes and Antigravity delegate loads report
 `none`. Delegate clients keep the exact appendix sent on that launch. The delegate manager
 keeps it in memory when the client ends. A new client supplies its own evidence. The runner
 records the shim directories prepended at startup. These fields describe configuration only.

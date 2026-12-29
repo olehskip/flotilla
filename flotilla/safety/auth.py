@@ -59,6 +59,9 @@ _PUBLIC_AUTH_PATHS: dict[AuthMode, frozenset[str]] = {
     "oidc": _LOCAL_PATHS | {"/auth/oidc", "/auth/authentik", "/auth/callback"},
     "proxy": frozenset({"/auth/me", "/auth/logout"}),
 }
+PUBLIC_PWA_PATHS: frozenset[str] = frozenset(
+    {"/manifest.json", "/icon-192.png", "/icon-512.png", "/favicon.svg"}
+)
 
 
 class AuthConfigError(ValueError):

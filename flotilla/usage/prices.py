@@ -52,8 +52,15 @@ def base_model(model: str) -> str:
     return EFFORT_SUFFIX.sub("", DATE_SUFFIX.sub("", model))
 
 
-def cost(model: str, tokens: dict) -> float | None:
+def cost(model: str, tokens: dict, rates: dict | None = None) -> float | None:
     """Return the cost in USD of these tokens on this model, or None if the model has no price."""
+    if rates:
+        if any(value and key not in rates for key, value in tokens.items()):
+            return None
+        return round(
+            sum(value * rates.get(key, 0) for key, value in tokens.items()) / 1_000_000,
+            6,
+        )
     price = PRICES.get(base_model(model))
     if price is None:
         return None

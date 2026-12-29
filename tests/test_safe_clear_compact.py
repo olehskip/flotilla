@@ -314,6 +314,7 @@ def test_board_default_and_independent_settings_survive_restart(sdk):
         "manager_start_session": "off",
         "manager_edit_peers": "off",
         "manager_control_sessions": "off",
+        "manager_forget_sessions": "off",
         "resource_oom_kill": True,
         "redirect_questions_to_manager": False,
         "redirect_approvals_to_manager": False,

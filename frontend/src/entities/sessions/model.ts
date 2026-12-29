@@ -51,11 +51,20 @@ export type McpCall = Text<'server' | 'tool' | 'status'> & {
 };
 export type McpActivity = { attached: string[]; counts: Record<string, number>; recent: McpCall[] };
 
-export const DRIVERS = ['claude', 'antigravity', 'codex'] as const;
+export const DRIVERS = ['claude', 'antigravity', 'codex', 'opencode'] as const;
 export type Driver = (typeof DRIVERS)[number];
+export type AnyDriver = Driver;
 
-export const ALL_DRIVERS = [...DRIVERS, 'opencode'] as const;
-export type AnyDriver = (typeof ALL_DRIVERS)[number];
+export function availableCapabilities(
+  registry: Board['driver_capabilities'],
+  sessions: Board['sessions'] | undefined,
+) {
+  const capabilities = { ...registry };
+  for (const row of Object.values(sessions ?? {})) {
+    if (row.capabilities) capabilities[row.driver] ??= row.capabilities;
+  }
+  return capabilities;
+}
 
 const DRIVER_NAMES: Record<AnyDriver, string> = {
   claude: 'Claude',
@@ -65,7 +74,7 @@ const DRIVER_NAMES: Record<AnyDriver, string> = {
 };
 
 export const driverName = (driver: string) =>
-  ALL_DRIVERS.includes(driver as AnyDriver) ? DRIVER_NAMES[driver as AnyDriver] : driver;
+  DRIVERS.includes(driver as AnyDriver) ? DRIVER_NAMES[driver as AnyDriver] : driver;
 
 /** What a session's driver can do (sdk-only DR1); the page shows a feature only when its flag is set. */
 export const CAPABILITIES = [
@@ -400,7 +409,7 @@ export const runRate = (run: Pick<TrackedRun, 'progress'> & Partial<Pick<Tracked
   run.state && !isLiveRun({ state: run.state }) ? null : run.progress?.rate || null;
 
 export function formatRunCount(progress: RunProgress): string {
-  const done = progress.done ?? '—';
+  const done = progress.done ?? '-';
   return progress.total == null ? String(done) : `${done}/${progress.total}`;
 }
 
@@ -741,6 +750,7 @@ export const MODEL_SUGGESTIONS: Record<Driver, { value: string }[]> = {
     'claude-sonnet-5-5-medium',
   ].map((value) => ({ value })),
   codex: [],
+  opencode: [],
 };
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

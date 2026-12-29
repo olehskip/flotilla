@@ -13,7 +13,7 @@ TOKEN = "123456789:TEST-fake-token-for-flotilla-tests"
 
 CHAT = -1001234567890
 ALICE = 42
-TOPICS = {"Questions": 101, "Approvals": 202, "Alerts": 303}
+TOPICS = {"Questions": 101, "Approvals": 202, "Alerts": 303, "Agent alerts": 505}
 BOT = {"id": 123456789, "is_bot": True, "first_name": "Flotilla", "username": "flotilla_test_bot"}
 
 
@@ -44,7 +44,8 @@ class FakeTelegram:
         self.fail_sends = 0                # the next n sendMessage calls answer HTTP 500
         self.delete_failures: set[int] = set()
         # Scripted deleteMessage outcomes per message ID: a list is consumed one call at a time, then delete_always
-        # applies. An outcome is an HTTP status (400, 429, 500) or "drop" for a connection closed with no answer.
+        # applies. An outcome is an HTTP status (200, 400, 403, 429, 500), a (status, description) tuple, or "drop"
+        # for a connection closed with no answer.
         self.delete_script: dict[int, list] = {}
         self.delete_always: dict[int, object] = {}
         self.edit_failures: set[int] = set()
@@ -145,6 +146,13 @@ class FakeTelegram:
                 outcome = script.pop(0) if script else self.delete_always.get(mid)
             if outcome == "drop":
                 return 0, None
+            if outcome == 200:
+                return 200, {"ok": True, "result": True}
+            if isinstance(outcome, tuple):
+                status, description = outcome
+                return status, {"ok": False, "error_code": status, "description": description}
+            if outcome == 403:
+                return 403, {"ok": False, "error_code": 403, "description": "Forbidden: message can't be deleted"}
             if outcome == 429:
                 return 429, {"ok": False, "error_code": 429, "description": "Too Many Requests: retry after 1",
                              "parameters": {"retry_after": 1}}
