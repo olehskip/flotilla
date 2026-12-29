@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -48,7 +49,7 @@ from flotilla.coordination import delegates
 sdk = _sdk
 CONTROL_TOOLS = {"delegate", "delegate_send", "delegate_stop"}
 READ_TOOLS = {"delegate_result", "delegates"}
-INVALID_DRIVER = "driver must be one of claude, antigravity, codex"
+INVALID_DRIVER = "driver must be one of claude, antigravity, codex, opencode"
 
 
 def start_all(sdk, monkeypatch, **env):
@@ -1081,7 +1082,10 @@ def test_prompt_and_board_use_general_delegate_language():
     prompt = (REPO / "prompts" / "contract-mcp.md").read_text()
     assert "post(api.setDelegateSettings, draft.delegate_agy)" in dialog
     assert "sessionLabels[prop] ?? labels[prop]" in dialog and "'aria-label': label" in dialog
-    assert "delegate_agy: ['Delegating subagents'," in (frontend / "settings" / "settingsSections.ts").read_text()
+    assert re.search(
+        r"delegate_agy:\s*\[\s*'Delegating subagents',",
+        (frontend / "settings" / "settingsSections.ts").read_text(),
+    )
     assert "delegate_agy: ['delegating']" in settings and "'aria-label': labels[field]" in settings
     assert "changes[field] ? 'enabled' : 'disabled'" in settings
     assert "Finished: your message continues this delegate run directly." in agents

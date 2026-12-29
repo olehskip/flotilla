@@ -216,7 +216,7 @@ def test_start_preflight_creates_no_approval_graph_or_checkout(mc, tmp_path):
         {**MINIMAL, "name": "invalid/name"},
         {**MINIMAL, "name": "manager"},
         {**MINIMAL, "name": "stopped-worker"},
-        {**MINIMAL, "driver": "opencode"},
+        {**MINIMAL, "driver": "unsupported-driver"},
         {**MINIMAL, "effort": "maximum"},
         {**MINIMAL, "dir": str(file_destination)},
         {**MINIMAL, "repo": str(tmp_path)},

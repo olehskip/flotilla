@@ -24,10 +24,11 @@ CHANNELS = {
     "claude": "system_prompt.append",
     "antigravity": "_meta.antigravity.systemPrompt.append",
     "codex": "developerInstructions",
+    "opencode": "session/prompt",
 }
 
 
-@pytest.mark.parametrize("driver", [*CHANNELS, "opencode"])
+@pytest.mark.parametrize("driver", list(CHANNELS))
 @pytest.mark.parametrize("memory", [False, True])
 def test_session_launch(sdk, monkeypatch, driver, memory):
     """D4, D5, D13. Separate saved bytes from the launched channel and MCP list."""
@@ -43,8 +44,8 @@ def test_session_launch(sdk, monkeypatch, driver, memory):
     path = sdk.state / "prompts" / "alpha.md"
     route = "/api/sessions/alpha/inspector"
     data = sdk.get_json(route)
-    assert data["channel"] == CHANNELS.get(driver, "none")
-    servers = [] if driver == "opencode" else ["flotilla"]
+    assert data["channel"] == CHANNELS[driver]
+    servers = ["flotilla"]
     if memory:
         servers.append("codebase-memory-mcp")
     assert data["mcp"] == servers
@@ -58,7 +59,7 @@ def test_session_launch(sdk, monkeypatch, driver, memory):
     assert [s["text"] for s in prompt["sections"]] == ["changed after launch\n"]
 
 
-@pytest.mark.parametrize("driver", CHANNELS)
+@pytest.mark.parametrize("driver", ("claude", "antigravity", "codex"))
 @pytest.mark.parametrize("resume", [False, True], ids=["new", "resume"])
 def test_delegate_launch(sdk, monkeypatch, driver, resume):
     """D7, D13. Inspect a live delegate after a new start or a native resume."""

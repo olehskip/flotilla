@@ -1525,10 +1525,14 @@ def test_d13_telegram_notification_only_reply_ignored_and_mute(tg):
     assert REPLY_HINT not in params["text"]
 
     # Verify telegram.json tracks the card in secret_cards (D10) and NEVER in questions
+    secret_entry = wait_for(
+        lambda: (json.loads((tg.state / "telegram.json").read_text()).get("secret_cards") or {}).get(rid),
+        timeout=5,
+        interval=0.05,
+    )
     tg_state = json.loads((tg.state / "telegram.json").read_text())
     sent_mid = next(mid for p, mid in tg.telegram.delivered if "Staging DB Password" in p.get("text", ""))
     assert str(sent_mid) not in (tg_state.get("questions") or {}), tg_state
-    secret_entry = (tg_state.get("secret_cards") or {}).get(rid)
     assert secret_entry is not None, tg_state
     assert secret_entry["message_id"] == sent_mid
     assert secret_entry["text"] == params["text"]

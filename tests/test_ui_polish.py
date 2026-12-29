@@ -1284,7 +1284,7 @@ def test_d6_unified_settings_dialog_modal_width_sections_actions_and_deleted_dia
     for heading in new_headings:
         assert heading in dialog_src or heading in sections_src, f"SessionSettingsDialog subsection missing heading {heading!r}"
     labels = (SETTINGS_PAGE_TSX.parent / "settingsSections.ts").read_text(encoding="utf-8")
-    assert "delegate_agy: ['Delegating subagents'," in labels
+    assert re.search(r"delegate_agy:\s*\[\s*'Delegating subagents',", labels)
     assert "useSettingsFields()" in dialog_src and "delegate_agy" in dialog_src
     assert re.search(r"const label = .*labels\[key\]", dialog_src)
     assert re.search(r"aria-label=\{[^}]*\blabel\b", dialog_src)
