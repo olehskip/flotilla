@@ -1396,12 +1396,7 @@ class ClaudeDriver(Driver):
             self._record("user", {"content": failures})
             self._open_calls.clear()
         counts = self._usage.result()
-        usage = counts["tokens"]
-        tokens = {key: usage[key] for key in ("input", "output", "cache_read")}
-        tokens.update(
-            cache_write=usage["cache_write_5m"] + usage["cache_write_1h"],
-            total=sum(usage.values()),
-        )
+        tokens = shared.delegate_tokens(counts["tokens"])
         reported = self._usage.reported_context or claude_context(
             self._usage.last_usage
         )

@@ -84,6 +84,9 @@ def fork(board, **body):
 )
 def test_fork_validation_leaves_registry_unchanged(tmp_path, monkeypatch, payload, status, detail):
     """D3: Refuse invalid forks before registering a child."""
+    from flotilla.drivers import DRIVERS
+
+    monkeypatch.setitem(DRIVERS["opencode"].CAPABILITIES, "fork", False)
     server, client, _ = _make_app(tmp_path, monkeypatch)
     try:
         add_session(server, tmp_path, "parent")

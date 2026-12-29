@@ -237,7 +237,7 @@ def test_claude_and_codex_instructions(tmp_path, monkeypatch, with_file):
 
 
 def test_opencode_attach_keeps_tools_and_first_prompt(direct, monkeypatch):
-    """D7. Keep OpenCode MCP definitions stable without injecting a contract or a user turn."""
+    """D2/D3. Keep OpenCode MCP stable and send the pending contract once with the first turn."""
     cfg, wire = direct
     monkeypatch.delenv("FLOTILLA_CODEBASE_MEMORY_BIN", raising=False)
     _install_fake_cbm(wire.parent / "bin")
@@ -268,9 +268,12 @@ def test_opencode_attach_keeps_tools_and_first_prompt(direct, monkeypatch):
         assert "# Speaking contract" not in json.dumps(request)
         servers.append(request["params"]["mcpServers"])
     assert servers[0] == servers[1] == servers[2]
-    assert [s["name"] for s in servers[0]] == ["codebase-memory-mcp"]
+    assert {s["name"] for s in servers[0]} == {"flotilla", "codebase-memory-mcp"}
     [request] = requests(wire, "session/prompt")
-    assert request["params"]["prompt"] == [{"type": "text", "text": "ping"}]
+    instructions, user = request["params"]["prompt"]
+    assert instructions["type"] == "text"
+    assert instructions["text"].count(path.read_text()) == 1
+    assert user == {"type": "text", "text": "ping"}
 
 
 @pytest.mark.parametrize("role", ["worker", "manager", "verifier"])

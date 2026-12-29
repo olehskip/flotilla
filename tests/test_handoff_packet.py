@@ -422,7 +422,7 @@ def four_way_board(sdk, monkeypatch):
 
 @needs_screen
 def test_d13_claude_to_opencode_and_opencode_to_claude_and_capability_refusals(four_way_board):
-    """D13: 4-way Claude <-> OpenCode switching preserves identity/workspaces/notes, embeds state packet, logs dividers, and enforces model/effort/snapshot capability refusals."""
+    """D5/D10/D13: Switch models, preserve state across handoffs, save snapshots and refuse unsupported effort."""
     board, wire = four_way_board
     name, old_sid, before = session_with_history(board, "claude")
     assert wait_for(lambda: f"ack: {OLD_PROMPT}" in chat_texts(board, name), timeout=15)
@@ -432,11 +432,6 @@ def test_d13_claude_to_opencode_and_opencode_to_claude_and_capability_refusals(f
     assert post(board, "/api/workspaces/w1", {"sessions": [name]})[0] == 200
     assert post(board, "/api/workspaces/w1/facts", {"text": "Always keep quotes intact"})[0] == 200
 
-    # Capability refusals when targeting opencode
-    assert post(board, f"/api/sessions/{name}/switch-agent", {"driver": "opencode", "model": "deepseek-v3"}) == (
-        409,
-        {"detail": "opencode does not support model selection"},
-    )
     assert post(board, f"/api/sessions/{name}/switch-agent", {"driver": "opencode", "effort": "high"}) == (
         409,
         {"detail": "opencode does not support effort"},
@@ -447,7 +442,7 @@ def test_d13_claude_to_opencode_and_opencode_to_claude_and_capability_refusals(f
     )
 
     # 1. Switch Claude -> OpenCode via CLI
-    r_cli = cli(board, "switch-agent", name, "--driver", "opencode", "--yes", timeout=120)
+    r_cli = cli(board, "switch-agent", name, "--driver", "opencode", "--model", "p/b", "--yes", timeout=120)
     assert r_cli.returncode == 0, (r_cli.stdout, r_cli.stderr)
     after_oc = board.wait_session(name, {"driver": "opencode", "running": True, "status": "idle"})
     assert after_oc["id"] == before["id"]
@@ -455,6 +450,7 @@ def test_d13_claude_to_opencode_and_opencode_to_claude_and_capability_refusals(f
     assert after_oc["notes"] == before["notes"]
     assert after_oc["workspaces"] == ["w1"]
     assert after_oc["capabilities"] == OpenCodeDriver.capabilities()
+    assert after_oc["model"] == "p/b"
 
     # OpenCode received opening message with <flotilla-handoff> and <flotilla-state-packet>
     prompts = wait_for(lambda: _opencode_prompts(wire), timeout=15)
@@ -466,11 +462,12 @@ def test_d13_claude_to_opencode_and_opencode_to_claude_and_capability_refusals(f
     assert list((board.state / "snapshots" / before["id"]).glob("v1-*"))
     driver_events = events_of(board, "session_driver")
     assert driver_events[-1]["from_driver"] == "claude" and driver_events[-1]["driver"] == "opencode"
-    assert wait_for(lambda: "Switched from Claude to OpenCode" in chat_texts(board, name), timeout=15), chat_texts(board, name)
+    assert wait_for(lambda: "Switched from Claude to OpenCode (p/b)" in chat_texts(board, name), timeout=15), chat_texts(board, name)
 
-    # safe_clear on OpenCode still refuses (require_snapshots=True unchanged for safe_clear)
+    # Save the OpenCode conversation before the follow-up turn.
     st_clear, body_clear = post(board, f"/api/sessions/{name}/clear", {"compact": True})
-    assert st_clear == 409, body_clear
+    assert st_clear == 200 and body_clear["snapshot"] == "v2", body_clear
+    assert board.wait_session(name, {"status": "idle", "running": True})["status"] == "idle"
 
     # Send a turn on OpenCode so OpenCode transcript has content
     assert post(board, f"/api/sessions/{name}/send", {"text": "opencode follow-up work"})[0] == 200
@@ -480,7 +477,7 @@ def test_d13_claude_to_opencode_and_opencode_to_claude_and_capability_refusals(f
     # 2. Switch OpenCode -> Claude
     st_back, body_back = post(board, f"/api/sessions/{name}/switch-agent", {"driver": "claude"}, timeout=120)
     assert st_back == 200, body_back
-    assert body_back.get("snapshot") is None, body_back
+    assert body_back["snapshot"] == "v3", body_back
     after_cl = board.wait_session(name, {"driver": "claude", "running": True})
     assert after_cl["capabilities"] == ClaudeDriver.capabilities()
     [cl_opening] = wait_inbox(board, after_cl["session_id"], 1, timeout=15)
@@ -705,7 +702,7 @@ function loadModule(filePath, overrides = {}) {
 
 @needs_node
 def test_d14_sessions_model_and_switch_dialog_one_click_handoff():
-    """D14: ALL_DRIVERS/driverName/fetchHandoffPacket/switchAgent work; SwitchAgentDialog supports 1-click idle handoff, busy guard hint, state packet checkbox, and Model/Effort capability hiding."""
+    """D14: DRIVERS/driverName/fetchHandoffPacket/switchAgent work; SwitchAgentDialog supports 1-click idle handoff, busy guard hint, state packet checkbox, and Model/Effort capability hiding."""
     script = r"""
 const modelPath = path.join(FRONTEND, "src", "entities", "sessions", "model.ts");
 const dialogPath = path.join(FRONTEND, "src", "entities", "sessions", "SwitchAgentDialog.tsx");
@@ -818,7 +815,7 @@ const realModel = loadModule(modelPath);
   const actionsSrc = fs.readFileSync(actionsPath, "utf8");
 
   console.log(JSON.stringify({
-    allDrivers: realModel.ALL_DRIVERS,
+    allDrivers: realModel.DRIVERS,
     driverNames: {
       claude: realModel.driverName("claude"),
       antigravity: realModel.driverName("antigravity"),

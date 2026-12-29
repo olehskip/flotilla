@@ -281,6 +281,7 @@ _POLICIES = (
     _manager("manager_start_session", "session_manager_start_settings"),
     _manager("manager_edit_peers"),
     _manager("manager_control_sessions"),
+    _manager("manager_forget_sessions"),
 )
 _RESOURCES_AND_ALERTS = (
     _resource("mode", "alert", lambda: Literal["off", "alert", "auto_stop"]),

@@ -140,6 +140,32 @@ def dismiss(
     return question_view(server, question)
 
 
+def dismiss_by_session(
+    server: "Server", name: str, question_id: str, reason: str | None = None
+) -> dict:
+    """Cancel the calling session's own open question without sending a reply."""
+    if not isinstance(question_id, str) or not question_id.strip():
+        raise Refused("question id must be a non-empty string")
+    if reason is not None and not isinstance(reason, str):
+        raise Refused("reason must be a string or null")
+    question = server.log.board["questions"].get(question_id)
+    if question is None:
+        raise Refused(f"unknown question {question_id}")
+    if question["session"] != server.log.board["sessions"][name]["id"]:
+        raise Refused("you can only dismiss your own questions")
+    question = open_question(server, question_id)
+    event = {
+        "type": "user_question_dismissed",
+        "id": question_id,
+        "telegram_message": None,
+        "dismissed_by": "session",
+    }
+    if reason and (trimmed := normalized(reason)):
+        event["dismiss_reason"] = trimmed[:500]
+    _finish(server, question, event, "session")
+    return question_view(server, question)
+
+
 def answer(
     server: "Server",
     question_id: str,

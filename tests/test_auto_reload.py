@@ -625,6 +625,10 @@ def test_peer_intent_controls_automatic_reload_eligibility(
     tmp_path, monkeypatch, driver, reply_required, requeue, expected
 ):
     """D2–D4: Only peer work the current runner must consume can hold an automatic reload."""
+    from flotilla.drivers import DRIVERS
+
+    if driver == "opencode":
+        monkeypatch.setitem(DRIVERS["opencode"].CAPABILITIES, "peer_input", False)
     server, home, _, now_mono, now_epoch = _setup_eligible_server(
         tmp_path, monkeypatch, _stale_events(driver=driver)
     )
@@ -855,7 +859,7 @@ def test_d10_antigravity_driver_reload_work_for_oob_subagents(tmp_path, monkeypa
 
 
 def test_d11_questions_and_ask_user_question_block_while_dead_ignored(tmp_path, monkeypatch):
-    """D11: link.questions, open board['questions'], unresolved question user_alerts, and live open AskUserQuestion block; answered/dismissed/dead AskUserQuestion do not."""
+    """D11: link.questions, unresolved driver question user_alerts, and live open AskUserQuestion block; server-side ask_user questions/alerts and dead AskUserQuestion do not."""
     ar = _ar()
     server, home, link, now_mono, now_epoch = _setup_eligible_server(tmp_path, monkeypatch)
     try:
@@ -867,23 +871,16 @@ def test_d11_questions_and_ask_user_question_block_while_dead_ignored(tmp_path, 
         assert ar.eligible(server, "w1", sess(), now_mono, now_epoch) is False
         link.questions = {}
 
-        # 2. board["questions"] open ask_user for W1 blocks; answered unblocks; other session ignored.
-        server.log.append({"type": "user_question", "id": "uq-other", "session": W2, "question": "other?", "options": ["Yes", "No"], "multi": False, "ts": _ts(10)})
-        assert ar.eligible(server, "w1", sess(), now_mono, now_epoch) is True
+        # 2. Server-side ask_user questions and their flotilla user_alerts survive Reload and do NOT block.
         server.log.append({"type": "user_question", "id": "uq-1", "session": W1, "question": "mine?", "options": ["Yes", "No"], "multi": False, "ts": _ts(11)})
-        assert ar.eligible(server, "w1", sess(), now_mono, now_epoch) is False
-        server.log.append({"type": "user_answer", "id": "uq-1", "answer": "yes", "ts": _ts(12)})
+        server.log.append({"type": "user_alert", "id": "ua-ask", "session": W1, "kind": "question", "text": "mine?", "data": {"source": "flotilla", "question_id": "uq-1"}, "ts": _ts(11)})
         assert ar.eligible(server, "w1", sess(), now_mono, now_epoch) is True
+        assert ar.status(server, "w1", sess(), now_mono, now_epoch)["reasons"] == ["Ready to reload"]
 
-        server.log.append({"type": "user_question", "id": "uq-2", "session": W1, "question": "dismiss?", "options": ["Yes", "No"], "multi": False, "ts": _ts(13)})
-        assert ar.eligible(server, "w1", sess(), now_mono, now_epoch) is False
-        server.log.append({"type": "user_question_dismissed", "id": "uq-2", "ts": _ts(14)})
-        assert ar.eligible(server, "w1", sess(), now_mono, now_epoch) is True
-
-        # 3. board["user_alerts"] unresolved question alert blocks; non-question or resolved unblocks.
+        # 3. board["user_alerts"] unresolved driver question alert still blocks; non-question or resolved unblocks.
         server.log.append({"type": "user_alert", "id": "ua-run", "session": W1, "kind": "run", "text": "run done", "data": {}, "ts": _ts(15)})
         assert ar.eligible(server, "w1", sess(), now_mono, now_epoch) is True
-        server.log.append({"type": "user_alert", "id": "ua-q", "session": W1, "kind": "question", "text": "answer me", "data": {}, "ts": _ts(16)})
+        server.log.append({"type": "user_alert", "id": "ua-q", "session": W1, "kind": "question", "text": "answer me", "data": {"source": "driver", "driver_question_id": "dq1"}, "ts": _ts(16)})
         assert ar.eligible(server, "w1", sess(), now_mono, now_epoch) is False
         server.log.append({"type": "user_alert_resolved", "id": "ua-q", "ts": _ts(17)})
         assert ar.eligible(server, "w1", sess(), now_mono, now_epoch) is True

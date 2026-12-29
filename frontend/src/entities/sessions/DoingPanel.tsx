@@ -156,6 +156,57 @@ type BodyProps = Pick<PanelProps, 'name' | 'onAgent' | 'canBackground'> & {
   refresh: () => Promise<unknown>;
 };
 
+const BG_CMD_PREVIEW_LINES = 2;
+const BG_CMD_PREVIEW_CHARS = 160;
+
+function truncateCodePoints(text: string, maxChars: number): string {
+  const points = Array.from(text);
+  return points.length > maxChars ? `${points.slice(0, maxChars).join('')}...` : text;
+}
+
+function previewBackgroundCommand(command: string): {
+  full: string;
+  preview: string;
+  truncated: boolean;
+} {
+  const full = command.replace(/\r\n?/g, '\n');
+  const lines = full.split('\n');
+  if (lines.length > BG_CMD_PREVIEW_LINES) {
+    const head = lines.slice(0, BG_CMD_PREVIEW_LINES).join('\n');
+    const headPoints = Array.from(head);
+    return {
+      full,
+      preview:
+        headPoints.length > BG_CMD_PREVIEW_CHARS
+          ? `${headPoints.slice(0, BG_CMD_PREVIEW_CHARS).join('')}...`
+          : `${head}\n...`,
+      truncated: true,
+    };
+  }
+  const preview = truncateCodePoints(full, BG_CMD_PREVIEW_CHARS);
+  return { full, preview, truncated: preview !== full };
+}
+
+function BackgroundCommand({ command }: { command: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const { full, preview, truncated } = previewBackgroundCommand(command);
+  return (
+    <Flex vertical gap={2} align="flex-start" style={{ width: '100%' }}>
+      <pre className="flotilla-doing-cmd">{expanded ? full : preview}</pre>
+      {truncated && (
+        <Button
+          type="link"
+          size="small"
+          style={{ padding: 0, height: 'auto' }}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded ? 'Show less' : 'Show more'}
+        </Button>
+      )}
+    </Flex>
+  );
+}
+
 function DoingBody({ name, doing, canBackground = false, refresh, onAgent }: BodyProps) {
   const now = useNow(5000);
   const { tasks, activity, subagents, watches, mcp_activity: mcp } = doing;
@@ -217,9 +268,7 @@ function DoingBody({ name, doing, canBackground = false, refresh, onAgent }: Bod
           (agent && onAgent ? (
             <span>{agentLink(agent, command)}</span>
           ) : (
-            <Typography.Text code style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-              {command}
-            </Typography.Text>
+            <BackgroundCommand command={command} />
           ))}
       </Flex>
     );

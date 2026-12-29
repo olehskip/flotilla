@@ -1704,7 +1704,7 @@ def test_d8_switch_agent_and_safe_clear_from_and_to_parked_agy(sdk, monkeypatch)
     monkeypatch.setenv("CODEX_HOME", str(sdk.user_home / ".codex"))
     SWITCH_DRIVERS["antigravity"].install(sdk)
     SWITCH_DRIVERS["codex"].install(sdk)
-    start(sdk, FLOTILLA_AGY_HOME=str(agy_home), FLOTILLA_AGY_DB_POLL_SECONDS="0.1", FLOTILLA_AGY_PARK_SETTLE_SECONDS="0.05")
+    start(sdk, FLOTILLA_AGY_HOME=str(agy_home), FLOTILLA_AGY_DB_POLL_SECONDS="0.15", FLOTILLA_AGY_PARK_SETTLE_SECONDS="0.15")
 
     timer_blob_hex = _pb_task_details(
         task_id="switch/task-1", description="Timer: 10m, Prompt: check", is_daemon=False, summary="10m timer"
@@ -1720,7 +1720,14 @@ def test_d8_switch_agent_and_safe_clear_from_and_to_parked_agy(sdk, monkeypatch)
     n1, sid1 = sdk_new(sdk, "--driver", "antigravity")
     assert post(sdk, f"/api/sessions/{n1}/send", {"text": "arm timer [park_bg]"})[0] == 200
     assert wait_for(
-        lambda: sdk.board()["sessions"][n1]["status"] == "idle" and len(sdk.board()["sessions"][n1]["background_tasks"]) == 1,
+        lambda: (
+            sdk.board()["sessions"][n1]["status"] == "idle"
+            and len(sdk.board()["sessions"][n1]["background_tasks"]) == 1
+            and any(
+                "Parked reply before switch" in str(it.get("text") or "")
+                for it in sdk.get_json(f"/api/sessions/{n1}/chat")["items"]
+            )
+        ),
         timeout=15,
         interval=0.1,
     ), sdk.board()["sessions"][n1]
@@ -1747,9 +1754,18 @@ def test_d8_switch_agent_and_safe_clear_from_and_to_parked_agy(sdk, monkeypatch)
     assert status_sw2 == 200, body_sw2
     after2 = sdk.wait_session(n1, {"driver": "antigravity", "running": True, "status": "idle"}, timeout=20)
     assert after2["status"] == "idle"
-    assert wait_for(lambda: len(sdk.board()["sessions"][n1]["background_tasks"]) == 1, timeout=10, interval=0.1), sdk.board()["sessions"][
-        n1
-    ]
+    assert wait_for(
+        lambda: (
+            sdk.board()["sessions"][n1]["status"] == "idle"
+            and len(sdk.board()["sessions"][n1]["background_tasks"]) == 1
+            and any(
+                "Handoff parked on timer" in str(it.get("text") or "")
+                for it in sdk.get_json(f"/api/sessions/{n1}/chat")["items"]
+            )
+        ),
+        timeout=15,
+        interval=0.1,
+    ), sdk.board()["sessions"][n1]
 
     # Part 3: safe-clear FROM that parked Antigravity session
     fid = after2["id"]

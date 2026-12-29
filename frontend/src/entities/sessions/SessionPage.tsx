@@ -15,6 +15,7 @@ import { SessionView } from './SessionView';
 
 const PAGE_LABELS: Record<string, string> = {
   sessions: 'Sessions',
+  'needs-me': 'Needs me',
   workspaces: 'Workspaces',
   messages: 'Messages',
   graph: 'Graph',

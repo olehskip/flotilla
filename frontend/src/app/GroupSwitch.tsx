@@ -11,16 +11,17 @@ const ARROW_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 let arrowPending = false;
 let focusSwitchAfterMove = false;
 
-/** Render a nav or switch label with the forgotten-jobs badge when `showBadge` is true and count > 0. */
+/** Render a nav or switch label with a badge when `showBadge` is true and count > 0. */
 export function viewLabelWithBadge(
   label: string,
-  forgotten: number,
+  count: number,
   showBadge: boolean,
+  title?: string,
 ): ReactNode {
-  if (!showBadge || forgotten <= 0) return label;
+  if (!showBadge || count <= 0) return label;
   return (
     <span>
-      {label} <Badge count={forgotten} size="small" title={`${forgotten} forgotten jobs`} />
+      {label} <Badge count={count} size="small" title={title ?? `${count} forgotten jobs`} />
     </span>
   );
 }

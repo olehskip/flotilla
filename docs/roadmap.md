@@ -4,6 +4,15 @@ What is planned and not built, roughly in order. `docs/behaviour.md` describes w
 
 ## End-of-week TODO (user, 2026-12-20)
 
+- **Fix `flotilla serve` main event-loop stalls (~90% CPU, `Read timed out` on polls):** eliminate the four profiled synchronous hot loops blocking `asyncio`:
+  - pre-index open `questions` and open `question` `user_alerts` per session instead of scanning all alerts/questions inside `lifecycle_policy._question_count` (~51% of `srv.board()`);
+  - resolve `cwd` once (with canonical path caching) in `worktrees.current` instead of calling `Path(cwd).resolve()` per worktree x per session (~15% of `srv.board()`);
+  - index `messages.attention` per session instead of scanning all messages per session on every `srv.board()`;
+  - cache projected `session_chat_history` / `merge_reload_notices` / `chat_git_activity` segments per `(session_id, item_count, reload_count, git_activity_count)` so incremental `?after=...` polls do not re-parse ISO timestamps and copy ~10k chat items on every 1 to 2s poll.
+- **VS Code extension review comment UX follow-ups:**
+  - surface Edit / Delete / Send actions in `comments/commentThread/title` (not only hover-hidden `comments/comment/title`) so they are always visible in the comment popover header;
+  - investigate why draft threads sometimes show `Pending · L<n>` instead of the matched session name (socket poll 5s timeout during serve stalls or workspace path matching).
+- **Child-agent Isolate / Notify parent controls in Session Settings:** mirror the child-session **Isolate** and **Tell parent when it answers** toggles (currently only inside the header **Details** strip/modal) into the **Session Settings** dialog so they are easy to find in both places.
 - **MCP tool to report Flotilla bugs from agents (`report_flotilla_bug`):** give every session a dedicated Flotilla MCP tool to file structured Flotilla bug reports / UX gaps (severity, summary, repro/context, session/driver metadata) directly to the board (or route to `implementer` / a board Bugs inbox) without requiring a manual speaking pair or polluting normal peer threads.
 - **In-browser Code Diff Viewer & Inline Review:** add a clean read-only side-by-side / unified Git diff viewer directly in the Web UI (session/worktree branch diff) with inline line/hunk review comments that append straight to the session composer (reusing the `ReviewArtifactsTab` review flow, without requiring VS Code Remote-SSH).
 - **Unified server-side Watchers (`watch` / `unwatch` / `watches` MCP tools):** replace all driver-side polling/timers (`sleep`, Claude `Monitor`/`CronCreate`, Antigravity `schedule`) with serve-managed, driver-agnostic watchers visible and cancelable on the board (zero agent tokens while waiting, surviving reloads, mandatory `max_minutes` deadline, single-fire by default or bounded `max_fires`, delivering `<flotilla-alert kind="watch" state="matched|expired|failed">`):

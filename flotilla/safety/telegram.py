@@ -53,6 +53,7 @@ HTTP_SLACK_SECONDS = 10
 SEND_SECONDS = seconds("FLOTILLA_TELEGRAM_SEND_SECONDS", 1)
 BACKOFF_FIRST_SECONDS = seconds("FLOTILLA_TELEGRAM_BACKOFF_SECONDS", 2)
 BACKOFF_MAX_SECONDS = 300
+DELETE_RETRIES = 3
 WATCH_SECONDS = seconds("FLOTILLA_TELEGRAM_WATCH_SECONDS", 1)
 TEXT_CHARS = 500
 # Telegram allows 4096; the rest leaves room for the "Answered" edit.
@@ -400,6 +401,7 @@ class Telegram:
             "questions": saved.get("questions", {}) if linked else {},
             "ask_tool_answers": saved.get("ask_tool_answers", {}) if linked else {},
             "manager_cards": saved.get("manager_cards", {}) if linked else {},
+            "secret_cards": saved.get("secret_cards", {}) if linked else {},
         }
 
     def save(self) -> None:
@@ -467,7 +469,11 @@ class Telegram:
             )
 
         self.state.update(
-            linked=account, questions={}, ask_tool_answers={}, manager_cards={}
+            linked=account,
+            questions={},
+            ask_tool_answers={},
+            manager_cards={},
+            secret_cards={},
         )
         self.save()
 
@@ -660,8 +666,25 @@ class Telegram:
         }
         if kind in _DRIVER_CARDS:
             return await self._answer_driver(message, question, text, origin)
-        if not await answer_question(self.server, question["id"], text, origin):
+        if not text.strip():
+            return
+        if await answer_question(self.server, question["id"], text, origin):
+            self._delete_user_message(message)
+            self.reconcile_questions(question_id=question["id"])
+        else:
             self._reply_to(message, self.closed_text(question["id"]))
+
+    def _delete_user_message(self, message: dict) -> None:
+        """Enqueue best-effort deletion of a user's accepted Telegram reply."""
+        chat = message.get("chat")
+        mid = message.get("message_id")
+        if not (isinstance(chat, dict) and "id" in chat and isinstance(mid, int)):
+            return
+        self.enqueue(
+            "deleteMessage",
+            {"chat_id": chat["id"], "message_id": mid},
+            cleanup={"message_id": mid, "fallback": None, "user_message": True},
+        )
 
     def _reply_to(self, message, text, card=None, **params):
         """Send a reply in the originating thread."""
@@ -719,14 +742,13 @@ class Telegram:
             answers[card["question"]] = answer
             index = _next_question(card, answers)
             if index is not None:
-                text = original["text"] if original is not None else card["text"]
-                if original is not None:
-                    original["cleaned"] = True
                 self.state["ask_tool_answers"][alert_id] = answers
                 self.save()
                 if callback is not None:
                     self._ack(callback)
-                self._edit_card(origin, text, f"Answered: {answer[:TEXT_CHARS]}")
+                else:
+                    self._delete_user_message(message)
+                self.reconcile_questions(alert_id=alert_id)
                 thread = message.get("message_thread_id")
                 return self.send_ask_tool_question(
                     origin["chat_id"],
@@ -776,7 +798,9 @@ class Telegram:
             self._forget_answers(alert_id)
         if callback is not None:
             self._ack(callback)
-        if tool:
+        else:
+            self._delete_user_message(message)
+        if alert_id:
             self.reconcile_questions(alert_id=alert_id)
 
     async def command(
@@ -848,6 +872,8 @@ class Telegram:
             )
         ok = await answer_question(self.server, card["id"], option, _origin(message))
         self._ack(callback, None if ok else self.closed_text(card["id"]), clear=not ok)
+        if ok:
+            self.reconcile_questions(question_id=card["id"])
 
     def _ack(self, callback, text=None, *, clear=False):
         params = {"callback_query_id": callback["id"]}
@@ -967,6 +993,7 @@ class Telegram:
         except (control.Unknown, control.Refused) as error:
             return self._ack(callback, str(error), clear=True)
         self._ack(callback)
+        self.reconcile_questions(question_id=question["id"])
 
     def ask_other(self, callback: dict, question: dict) -> None:
         from flotilla.coordination.questions import closed_reason
@@ -1036,13 +1063,18 @@ class Telegram:
         *,
         alert_id: str | None = None,
         manager_request_id: str | None = None,
+        secret_request_id: str | None = None,
     ) -> None:
         linked = self.state["linked"]
         if linked is None:
             return
+        any_filter = any(
+            value is not None
+            for value in (question_id, alert_id, manager_request_id, secret_request_id)
+        )
         partial = self.state["ask_tool_answers"]
         board = self.server.log.board
-        if manager_request_id is None:
+        if not any_filter or alert_id is not None:
             before = len(partial)
             for aid in list(partial) if alert_id is None else [alert_id]:
                 alert = board["user_alerts"].get(aid)
@@ -1056,74 +1088,142 @@ class Telegram:
             if item["cleanup"] is not None
         }
 
-        def edit(mid, text, outcome, request_id=None):
-            """Track queued edits across question and approval cards."""
-            target = {"chat_id": linked["chat_id"], "message_id": mid}
-            cleanup = None
-            if request_id is not None:
-                cleanup = {"message_id": mid, "manager_request_id": request_id}
-            self._edit_card(target, text, outcome, cleanup)
+        def delete(mid, fallback, *, manager_id=None, secret_id=None):
+            """Enqueue tidy deletion with an optional closed-state edit fallback."""
+            cleanup = {"message_id": mid, "fallback": fallback}
+            if manager_id is not None:
+                cleanup["manager_request_id"] = manager_id
+            if secret_id is not None:
+                cleanup["secret_request_id"] = secret_id
+            self.enqueue(
+                "deleteMessage",
+                {"chat_id": linked["chat_id"], "message_id": mid},
+                cleanup=cleanup,
+            )
             queued.add(mid)
 
-        filtered = question_id is not None or alert_id is not None
-        if manager_request_id is None or filtered:
+        if not any_filter or question_id is not None or alert_id is not None:
             for key, card in self.state["questions"].items():
                 mid = int(key)
-                if card.get("cleaned") or "message_id" in card or mid in queued:
+                if card.get("cleaned") or mid in queued:
                     continue
                 driver = card.get("kind") in _DRIVER_CARDS
                 if driver:
-                    if filtered and (
+                    if any_filter and (
                         alert_id is None or alert_id != card.get("alert_id")
                     ):
                         continue
                     outcome = self._driver_outcome(card)
                 else:
-                    if filtered and (question_id is None or question_id != card["id"]):
+                    if any_filter and (
+                        question_id is None or question_id != card["id"]
+                    ):
                         continue
                     outcome = self._question_outcome(card)
                 if outcome is not None:
-                    edit(mid, card["text"], outcome)
-        if question_id is not None and alert_id is None and manager_request_id is None:
-            return
-        for req_id in list(self.state["manager_cards"]):
-            if manager_request_id is not None and req_id != manager_request_id:
-                continue
-            request = board.get("manager_actions", {}).get(req_id)
-            if request is None or request["status"] == "pending_approval":
-                continue
-            if (
-                alert_id is not None
-                and manager_request_id is None
-                and request.get("alert_id") != alert_id
-            ):
-                continue
-            card = self._manager_card(req_id)
-            if not card or card["message_id"] in queued or card.get("cleaned"):
-                continue
-            denied = request.get("decision") == "deny" or request["status"] == "denied"
-            verb = "Denied" if denied else "Allowed"
-            outcome = verb if card.get("decided_on_telegram") else f"{verb} on board"
-            edit(card["message_id"], card.get("text"), outcome, req_id)
+                    fallback = (
+                        None
+                        if "message_id" in card
+                        else {"text": card["text"], "outcome": outcome}
+                    )
+                    delete(mid, fallback)
 
-    def _edit_card(self, target, text, outcome, cleanup=None):
-        params = {**target, "reply_markup": EMPTY_MARKUP}
-        if cleanup is not None and not isinstance(text, str):
-            return self.enqueue("editMessageReplyMarkup", params, cleanup=cleanup)
-        params["text"] = _edit_text_with_outcome(text, outcome)
-        self.enqueue("editMessageText", params, cleanup=cleanup or params)
+        if not any_filter or manager_request_id is not None or alert_id is not None:
+            for req_id in list(self.state["manager_cards"]):
+                if manager_request_id is not None and req_id != manager_request_id:
+                    continue
+                request = board.get("manager_actions", {}).get(req_id)
+                if request is None or request["status"] == "pending_approval":
+                    continue
+                if (
+                    any_filter
+                    and manager_request_id is None
+                    and request.get("alert_id") != alert_id
+                ):
+                    continue
+                card = self._manager_card(req_id)
+                if not card or card["message_id"] in queued or card.get("cleaned"):
+                    continue
+                denied = (
+                    request.get("decision") == "deny" or request["status"] == "denied"
+                )
+                verb = "Denied" if denied else "Allowed"
+                outcome = (
+                    verb if card.get("decided_on_telegram") else f"{verb} on board"
+                )
+                fallback = (
+                    {"text": card["text"], "outcome": outcome}
+                    if isinstance(card.get("text"), str)
+                    else {"markup_only": True}
+                )
+                delete(card["message_id"], fallback, manager_id=req_id)
+
+        if not any_filter or secret_request_id is not None or alert_id is not None:
+            for req_id, card in list(self.state["secret_cards"].items()):
+                if not isinstance(card, dict) or not isinstance(
+                    card.get("message_id"), int
+                ):
+                    continue
+                if secret_request_id is not None and req_id != secret_request_id:
+                    continue
+                if (
+                    any_filter
+                    and secret_request_id is None
+                    and card.get("alert_id") != alert_id
+                ):
+                    continue
+                mid = card["message_id"]
+                if mid in queued or card.get("cleaned"):
+                    continue
+                outcome = self._secret_outcome(req_id, card)
+                if outcome is None:
+                    continue
+                fallback = (
+                    {"text": card["text"], "outcome": outcome}
+                    if isinstance(card.get("text"), str)
+                    else None
+                )
+                delete(mid, fallback, secret_id=req_id)
 
     def _question_outcome(self, card):
+        from flotilla.coordination.questions import closed_reason
+
         question = self.server.log.board["questions"].get(card["id"])
-        if question is None or "telegram_message" not in question:
+        if question is None or closed_reason(question) is None:
             return None
         answer = question["answer"]
-        suffix = " on board" if question["telegram_message"] is None else ""
+        via_telegram = question.get("telegram_message") is not None
         if answer is None:
-            return "Dismissed" + suffix
+            if question.get("dismissed_by") == "session":
+                reason = question.get("dismiss_reason")
+                return (
+                    f"Dismissed by session: {reason[:TEXT_CHARS]}"
+                    if reason
+                    else "Dismissed by session"
+                )
+            return "Dismissed" if via_telegram else "Dismissed on board"
         if isinstance(answer, list):
             answer = ", ".join(answer)
-        return f"Answered{suffix}: {answer[:TEXT_CHARS]}"
+        if question.get("answered_via") == "manager":
+            actor = self._actor(question, "answered_by")
+            prefix = f"Answered by {actor}" if actor else "Answered on board"
+        else:
+            prefix = "Answered" if via_telegram else "Answered on board"
+        return f"{prefix}: {str(answer)[:TEXT_CHARS]}"
+
+    def _secret_outcome(self, req_id: str, card: dict) -> str | None:
+        board = self.server.log.board
+        request = board.get("secret_requests", {}).get(req_id)
+        if request is not None:
+            state = request.get("state")
+            if state in ("provided", "revoked"):
+                return "Provided on board"
+            if state == "declined":
+                return "Declined on board"
+        alert = self._alert(card.get("alert_id"))
+        if alert is not None and alert.get("resolved_ts") is not None:
+            return "Cancelled"
+        return None
 
     def _actor(self, data, field):
         actor = data.get(field)
@@ -1135,8 +1235,13 @@ class Telegram:
         )
 
     def _driver_outcome(self, card):
-        alert = self.server.log.board["user_alerts"].get(card.get("alert_id"))
+        alert_id = card.get("alert_id")
+        alert = self.server.log.board["user_alerts"].get(alert_id)
         if alert is None or alert.get("resolved_ts") is None:
+            if card.get("kind") == "ask_tool":
+                collected = self.state["ask_tool_answers"].get(alert_id, {})
+                if card["question"] in collected:
+                    return f"Answered: {str(collected[card['question']])[:TEXT_CHARS]}"
             return None
         resolution = alert.get("resolution") or {}
         reason = resolution.get("reason")
@@ -1189,19 +1294,71 @@ class Telegram:
         self.queue.append(item)
         self.wake.set()
 
+    def _mark_cleaned(self, cleanup: dict) -> None:
+        """Persist cleaned=True for a tracked card once deletion or fallback edit finishes."""
+        if cleanup.get("user_message"):
+            return
+        if manager_id := cleanup.get("manager_request_id"):
+            card = self._manager_card(manager_id)
+            if card:
+                card["cleaned"] = True
+                self.state["manager_cards"][manager_id] = card
+                self.save()
+            return
+        if secret_id := cleanup.get("secret_request_id"):
+            card = self.state["secret_cards"].get(secret_id)
+            if isinstance(card, dict):
+                card["cleaned"] = True
+                self.save()
+            return
+        card = self.state["questions"].get(str(cleanup["message_id"]))
+        if isinstance(card, dict):
+            card["cleaned"] = True
+            self.save()
+
+    def _fallback_cleanup(self, item: dict, *, permanent: bool) -> None:
+        """Enqueue a closed-state edit after a failed delete, or finish if none applies."""
+        cleanup = item["cleanup"]
+        if cleanup is None:
+            return
+        fallback = cleanup.get("fallback")
+        if fallback is None:
+            if permanent:
+                self._mark_cleaned(cleanup)
+            return
+        target = {
+            "chat_id": item["params"]["chat_id"],
+            "message_id": cleanup["message_id"],
+        }
+        edit_cleanup = {
+            key: value
+            for key, value in cleanup.items()
+            if key not in ("fallback", "user_message")
+        }
+        if fallback.get("markup_only"):
+            self.enqueue(
+                "editMessageReplyMarkup",
+                {**target, "reply_markup": EMPTY_MARKUP},
+                cleanup=edit_cleanup,
+            )
+        else:
+            self.enqueue(
+                "editMessageText",
+                {
+                    **target,
+                    "reply_markup": EMPTY_MARKUP,
+                    "text": _edit_text_with_outcome(
+                        fallback["text"], fallback["outcome"]
+                    ),
+                },
+                cleanup=edit_cleanup,
+            )
+
     def _finish_send(self, item, result=None):
         """Retire a sent or permanently rejected message and reconcile saved cards."""
         self.queue.popleft()
         if cleanup := item["cleanup"]:
-            if manager_id := cleanup.get("manager_request_id"):
-                card = self._manager_card(manager_id)
-                if card:
-                    self.state["manager_cards"][manager_id] = card
-            else:
-                card = self.state["questions"].get(str(cleanup["message_id"]))
-            if isinstance(card, dict):
-                card["cleaned"] = True
-                self.save()
+            self._mark_cleaned(cleanup)
         card = item["question"]
         if card is None or result is None:
             return
@@ -1213,6 +1370,17 @@ class Telegram:
             }
             self.save()
             return self.reconcile_questions(manager_request_id=card["id"])
+        if card.get("kind") == "secret_request":
+            cards = self.state["secret_cards"]
+            cards[card["id"]] = {
+                "message_id": mid,
+                "alert_id": card.get("alert_id"),
+                "text": item["params"]["text"],
+            }
+            for old in list(cards)[:-QUESTIONS_KEPT]:
+                del cards[old]
+            self.save()
+            return self.reconcile_questions(secret_request_id=card["id"])
         self.remember(mid, card)
         if card.get("kind") in _DRIVER_CARDS:
             self.reconcile_questions(alert_id=card.get("alert_id"))
@@ -1224,17 +1392,33 @@ class Telegram:
 
         board = self.server.log.board
         if card.get("kind") in MANAGER_APPROVALS:
-            pending = (
-                board["manager_actions"][card["id"]]["status"] == "pending_approval"
-            )
+            request = board.get("manager_actions", {}).get(card["id"])
+            pending = request is not None and request["status"] == "pending_approval"
             return (
                 not pending
                 or not self.state["kinds"]["question"]
                 or self.muted_until() is not None
             )
-        if card.get("kind") in _DRIVER_CARDS:
+        if card.get("kind") == "secret_request":
+            request = board.get("secret_requests", {}).get(card["id"])
             alert = board["user_alerts"].get(card.get("alert_id"))
-            return alert is not None and alert.get("resolved_ts") is not None
+            pending = request is not None and request["state"] == "pending"
+            resolved = alert is not None and alert.get("resolved_ts") is not None
+            return (
+                not pending
+                or resolved
+                or not self.state["kinds"]["secret_request"]
+                or self.muted_until() is not None
+            )
+        if card.get("kind") in _DRIVER_CARDS:
+            alert_id = card.get("alert_id")
+            alert = board["user_alerts"].get(alert_id)
+            if alert is not None and alert.get("resolved_ts") is not None:
+                return True
+            if card.get("kind") == "ask_tool":
+                collected = self.state["ask_tool_answers"].get(alert_id, {})
+                return card.get("question") in collected
+            return False
         question = board["questions"].get(card["id"])
         return question is not None and closed_reason(question) is not None
 
@@ -1273,23 +1457,49 @@ class Telegram:
                 self.failed("send", error)
                 if not self.queue or self.queue[0] is not item:
                     continue
-                if error.code != 400:
+                detail = str(error).lower().replace("_", " ")
+                if item["method"] == "deleteMessage":
+                    if error.code in (400, 403):
+                        backoff = BACKOFF_FIRST_SECONDS
+                        gone = error.code == 400 and any(
+                            reason in detail
+                            for reason in (
+                                "message to delete not found",
+                                "message id invalid",
+                            )
+                        )
+                        if gone:
+                            self._finish_send(item)
+                        else:
+                            self.queue.popleft()
+                            self._fallback_cleanup(item, permanent=True)
+                    elif item.get("retries", 0) < DELETE_RETRIES:
+                        item["retries"] = item.get("retries", 0) + 1
+                        await asyncio.sleep(backoff)
+                        backoff = min(backoff * 2, BACKOFF_MAX_SECONDS)
+                        continue
+                    else:
+                        backoff = BACKOFF_FIRST_SECONDS
+                        self.queue.popleft()
+                        self._fallback_cleanup(item, permanent=False)
+                elif error.code != 400:
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, BACKOFF_MAX_SECONDS)
                     continue
-                detail = str(error).lower().replace("_", " ")
-                missing = ("thread not found", "topic not found", "topic deleted")
-                if (
-                    topic is not None
-                    and not creating
-                    and not item.get("recreated")
-                    and any(reason in detail for reason in missing)
-                ):
-                    del topics[topic]
-                    self.save()
-                    item["recreated"] = True
                 else:
-                    self._finish_send(item)
+                    missing = ("thread not found", "topic not found", "topic deleted")
+                    if (
+                        topic is not None
+                        and not creating
+                        and not item.get("recreated")
+                        and any(reason in detail for reason in missing)
+                    ):
+                        del topics[topic]
+                        self.save()
+                        item["recreated"] = True
+                    else:
+                        backoff = BACKOFF_FIRST_SECONDS
+                        self._finish_send(item)
             else:
                 backoff = BACKOFF_FIRST_SECONDS
                 if not creating:
@@ -1397,7 +1607,13 @@ class Telegram:
         head = _heading("secret", name)
         who = f"Session {name}" if name else "A session"
         body = f"{head}{who} requested secret {label} — enter it on the board\n{commands.board_link(self.server.config, name)}"
-        self._send(chat_id, body, topic)
+        req_id = event["data"].get("secret_request_id")
+        card = (
+            {"id": req_id, "kind": "secret_request", "alert_id": event.get("id")}
+            if isinstance(req_id, str) and req_id
+            else None
+        )
+        self._send(chat_id, body, topic, card)
         return True
 
     def _question_card(self, chat_id, name, event, topic) -> bool:
@@ -1425,6 +1641,8 @@ class Telegram:
             return self.reconcile_questions(question_id=event["id"])
         if event["type"] in ("manager_action_decided", "manager_action_finished"):
             return self.reconcile_questions(manager_request_id=event["id"])
+        if event["type"] in ("secret_provided", "secret_declined"):
+            return self.reconcile_questions(secret_request_id=event["id"])
         if event["type"] == "user_alert_resolved":
             self._forget_answers(event["id"])
             return self.reconcile_questions(alert_id=event["id"])

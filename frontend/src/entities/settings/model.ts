@@ -1,4 +1,5 @@
 import { client, json, read, post, postItem } from '../../api/client';
+import type { Driver } from '../sessions/model';
 import type {
   EditableRetention,
   NativeAgentSettings,
@@ -9,6 +10,7 @@ export const MANAGER_POLICIES = [
   { field: 'manager_start_session', label: 'Start sessions' },
   { field: 'manager_edit_peers', label: 'Edit managed peers' },
   { field: 'manager_control_sessions', label: 'Control managed sessions' },
+  { field: 'manager_forget_sessions', label: 'Forget managed sessions' },
 ] as const;
 export type ManagerPolicy = (typeof MANAGER_POLICIES)[number]['field'];
 
@@ -63,7 +65,7 @@ export type Settings = ResourceSettings &
     cold_cache_min_tokens: number;
     cold_cache_idle_seconds: number;
     delegate_agy: boolean;
-    delegate_models: Partial<Record<'claude' | 'antigravity' | 'codex', string>>;
+    delegate_models: Partial<Record<Driver, string>>;
     delegate_codebase_memory: boolean;
     codebase_memory: boolean;
     native_spawn: NativeSpawnMode;

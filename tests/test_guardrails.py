@@ -90,6 +90,7 @@ from test_telegram import (
     start_tg,
     tg,  # noqa: F401
     tg_quiet,
+    wait_deleted,
     wait_sent,
 )
 
@@ -1963,9 +1964,10 @@ def test_d10_e2e_ask_telegram_inline_buttons_and_cleanup(tg, monkeypatch, tmp_pa
         assert _hook_outputs(tg, sid, res_before, TG_WAIT)[0]["hookSpecificOutput"]["permissionDecision"] == "deny"
     else:
         _assert_decision(tg, "tg-req-1", "decline", TG_WAIT)
-    assert wait_for(lambda: any("Answered: Deny" in t for t in edited_to(tg.telegram, mid)), TG_WAIT, 0.05)
+    wait_deleted(tg.telegram, mid)
+    assert edited_to(tg.telegram, mid) == []
 
-    # 2. Answer on board -> cleans up (deletes) Telegram card
+    # 2. Answer on board -> deletes Telegram card (D6)
     before_s2 = len(tg.telegram.sent(CHAT))
     before_d2 = len(tg.telegram.delivered)
     trigger(2, "git reset --hard")
@@ -1974,13 +1976,8 @@ def test_d10_e2e_ask_telegram_inline_buttons_and_cleanup(tg, monkeypatch, tmp_pa
     saved_card(tg, mid2)
 
     _answer_on_board(tg, name, _question_for(tg, "tu-tg-2", TG_WAIT), "Allow")
-    expected2 = call2["params"]["text"] + "\n\nAnswered on board: Allow"
-    assert wait_for(lambda: expected2 in edited_to(tg.telegram, mid2), TG_WAIT, 0.05), edited_to(tg.telegram, mid2)
-    edits2 = [c for c in tg.telegram.of("editMessageText") if int(c["params"].get("message_id", -1)) == mid2]
-    rm2 = edits2[-1]["params"].get("reply_markup")
-    rm2 = json.loads(rm2) if isinstance(rm2, str) else rm2
-    assert rm2 == {"inline_keyboard": []}, edits2[-1]["params"]
-    assert [c for c in tg.telegram.of("deleteMessage") if int(c["params"].get("message_id", -1)) == mid2] == []
+    wait_deleted(tg.telegram, mid2)
+    assert edited_to(tg.telegram, mid2) == []
     if drv_name == "codex":
         codex_release(tg, tid)
 

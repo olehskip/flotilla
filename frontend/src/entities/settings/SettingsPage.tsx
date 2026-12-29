@@ -4,6 +4,7 @@ import * as Ant from 'antd';
 import * as Board from '#board-ui';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useBoard } from '../sessions/board';
+import { DRIVERS, availableCapabilities, driverName } from '../sessions/model';
 import { usePageActive } from '../../app/tabs';
 import { setShowTabStrip, useShowTabStrip } from '../../app/tabStripPrefs';
 import {
@@ -25,11 +26,6 @@ const { Text, Title } = Ant.Typography;
 const { SETTINGS_ITEMS, SETTINGS_SECTION_META } = sections;
 
 const SETTINGS_POLL_MS = 30_000;
-const DELEGATE_TARGETS = [
-  ['claude', 'Claude'],
-  ['antigravity', 'Antigravity'],
-  ['codex', 'Codex'],
-] as const;
 
 const actionKeys = SETTINGS_ITEMS.filter(
   ({ key }) =>
@@ -158,7 +154,9 @@ export function SettingsPage({
     });
 
   const delegateModels = { ...data?.delegate_models };
-  for (const [driver] of DELEGATE_TARGETS) {
+  const capabilities = availableCapabilities(board.data?.driver_capabilities, board.data?.sessions);
+  const delegateTargets = DRIVERS.filter((driver) => capabilities[driver]?.delegates);
+  for (const driver of delegateTargets) {
     const value = delegateDraft[driver]?.trim();
     if (value === '') delete delegateModels[driver];
     else if (value !== undefined) delegateModels[driver] = value;
@@ -291,8 +289,8 @@ export function SettingsPage({
       'Idle stale runner sessions reload one at a time without interrupting active turns, background tasks, subagents, or open questions. Detached jobs (nohup/setsid, track_run) survive, and sessions can override this.',
     delegate_agy: (
       <>
-        Lets runner sessions delegate to Claude, Antigravity, or Codex via the <code>delegate</code>{' '}
-        tool. Turning this off blocks new delegate and follow-up calls. Sessions can override this.
+        Lets runner sessions start subagents via the <code>delegate</code> tool. Turning this off
+        blocks new delegate and follow-up calls. Sessions can override this.
       </>
     ),
     compact_context_tokens:
@@ -391,11 +389,11 @@ export function SettingsPage({
           from a caller on the same driver, then these defaults. Leave a field blank to use the
           driver&apos;s native default when there is no match.
         </Text>
-        {DELEGATE_TARGETS.map(([driver, label]) => (
+        {delegateTargets.map((driver) => (
           <Ant.Flex key={driver} vertical gap={4}>
-            <Text>{label}</Text>
+            <Text>{driverName(driver)}</Text>
             <Ant.AutoComplete
-              aria-label={label + ' delegate model'}
+              aria-label={driverName(driver) + ' delegate model'}
               allowClear
               placeholder="Native default"
               disabled={disabled}

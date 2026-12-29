@@ -117,6 +117,10 @@ _shared: ToolRegistry = {
             "multi": _flag(),
         },
     ),
+    "dismiss_question": (
+        "Dismiss your own open ask_user question when you no longer need an answer.",
+        {"id": _TEXT, "reason": _OPTIONAL},
+    ),
     "request_secret": (
         (
             'Request a sensitive credential, API key, token, or login from the user through a private board card. Returns {"id", '
@@ -215,13 +219,15 @@ _shared: ToolRegistry = {
     ),
     "delegate": (
         (
-            "Start a Claude, Antigravity, or Codex subagent run on the board (acting as you with your flotilla tools). The default "
+            "Start a subagent run on the board (acting as you with your flotilla tools). The default "
             "driver is Antigravity. An explicit model wins, followed by the caller's current model on the same driver, the board "
             "default for the target driver, then the driver's native default. Returns immediately unless wait_seconds is set."
         ),
         {
             "prompt": _TEXT,
-            "driver": _nullable(),
+            "driver": _nullable(
+                description=f"Supported drivers: {', '.join(DELEGATE_DRIVERS)}"
+            ),
             "model": _nullable(),
             "access": ({"type": ["string", "null"]}, "full"),
             "wait_seconds": _nullable("number"),
@@ -290,6 +296,10 @@ _manager_actions: ToolRegistry = {
             "b": _TEXT,
             "action": ({"type": "string", "enum": ["add", "remove"]}, REQUIRED),
         },
+    ),
+    "forget_session": (
+        "Manager only: forget a stopped managed session from the board without removing its files or worktree.",
+        _TARGET.copy(),
     ),
 }
 _session_controls: ToolRegistry = {

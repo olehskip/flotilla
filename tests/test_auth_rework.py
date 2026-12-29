@@ -2358,3 +2358,76 @@ def test_d12_docs_document_auth_modes_routes_and_env_vars():
         "proxy",
     ):
         assert token in combined, f"docs missing {token}"
+
+
+@pytest.mark.parametrize("mode", ["local", "basic", "oidc", "proxy"])
+def test_public_pwa_assets_bypass_auth_without_spa_fallback(tmp_path, mode):
+    """Static PWA manifest and icons are public on GET/HEAD across all auth modes, never leaking index.html."""
+    h = AppHarness(tmp_path)
+    pwa_files = {
+        "/manifest.json": b'{"name":"flotilla"}\n',
+        "/icon-192.png": b"\x89PNG\r\n\x1a\n192",
+        "/icon-512.png": b"\x89PNG\r\n\x1a\n512",
+        "/favicon.svg": b"<svg></svg>\n",
+    }
+    for rel, content in pwa_files.items():
+        (h.dist / rel.lstrip("/")).write_bytes(content)
+
+    if mode == "local":
+        ctx = h.run_app(auth=password_auth(h, "local"))
+        auth_headers = {"Authorization": _basic_header()}
+    elif mode == "basic":
+        ctx = h.run_app(auth=password_auth(h, "basic"))
+        auth_headers = {"Authorization": _basic_header()}
+    elif mode == "oidc":
+        oidc_cfg = AuthConfig(
+            mode="oidc",
+            cookie_secret=VALID_SECRET,
+            metadata_url=FakeOIDCProvider.METADATA_URL,
+            client_id="flotilla-client",
+        )
+        ctx = h.run_app(auth=oidc_cfg)
+        auth_headers = None
+    else:
+        ctx = h.proxy(AuthConfig(mode="proxy", forwarded_allow_ips="127.0.0.1,10.0.0.0/24"))
+        auth_headers = {"X-authentik-username": "alice"}
+
+    with ctx as (client, _):
+        for path, expected in pwa_files.items():
+            for method in ("GET", "HEAD"):
+                r = client.request(method, path, follow_redirects=False)
+                assert r.status_code == 200, (mode, method, path, r.status_code)
+                if method == "GET":
+                    assert r.content == expected
+                else:
+                    assert r.content == b""
+            # Unsafe methods on PWA paths still require auth
+            post_r = client.post(path, follow_redirects=False)
+            assert post_r.status_code == 401, (mode, path, post_r.status_code)
+
+        # App shell, built assets, and API still require auth
+        for protected in ("/", "/index.html", "/assets/app.js", "/api/board"):
+            r = client.get(protected, headers={"Accept": "*/*"}, follow_redirects=False)
+            assert r.status_code == 401, (mode, protected, r.status_code)
+
+        # Deleting or symlinking a PWA file to index.html must never leak index.html
+        (h.dist / "manifest.json").unlink()
+        unauth = client.get("/manifest.json", headers={"Accept": "*/*"}, follow_redirects=False)
+        assert unauth.status_code == 401, (mode, unauth.status_code)
+        assert h.index_html not in unauth.text
+        (h.dist / "manifest.json").symlink_to(h.dist / "index.html")
+        symlink_unauth = client.get("/manifest.json", headers={"Accept": "*/*"}, follow_redirects=False)
+        assert symlink_unauth.status_code == 401, (mode, symlink_unauth.status_code)
+        assert h.index_html not in symlink_unauth.text
+        (h.dist / "manifest.json").unlink()
+        if mode == "oidc":
+            token = sign_cookie(
+                {"sub": "u1", "user": "alice", "mode": "oidc", "exp": time.time() + 3600},
+                VALID_SECRET,
+            )
+            _set_only_cookie(client, SESSION_COOKIE, token)
+            authed = client.get("/manifest.json", follow_redirects=False)
+        else:
+            authed = client.get("/manifest.json", headers=auth_headers, follow_redirects=False)
+        assert authed.status_code == 404, (mode, authed.status_code)
+        assert h.index_html not in authed.text

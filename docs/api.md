@@ -75,6 +75,8 @@ All `/auth/*` responses include `Cache-Control: no-store`.
 | `POST /auth/logout` | `local`, `oidc`, `proxy` with `FLOTILLA_AUTH_PROXY_LOGOUT_URL` (404 elsewhere) | Requires same-origin `Origin` (else 403), clears auth cookies, and returns 200 `{ok: true, redirect_url}` (JSON) or 303 (form). `GET /auth/logout` returns 405 when active. |
 | `GET /auth/logged-out` | `local`, `oidc` (404 elsewhere) | Minimal 200 HTML confirmation page linking back to `/auth/login`. |
 
+Static PWA metadata and icons (`GET`/`HEAD` on `/manifest.json`, `/icon-192.png`, `/icon-512.png`, and `/favicon.svg`) are served without authentication across all auth modes when those files exist at the top level of `frontend/dist` (missing files do not bypass authentication and return 404 when authenticated, never falling back to `index.html`).
+
 Errors on `/api/*` are `{"detail"}`: 404 for an unknown session or item, 409 for a refusal (the text says why), 500 for a failure. Every route below is under `/api`.
 
 ### Board and sessions
@@ -223,7 +225,7 @@ The board tools `processes()` and `describe_process(pid, summary, host)` are off
 | `GET /driver-approvals?open&session` | Routed driver permission approvals (`da<n>`) in log order: `{id, session, session_id, driver_question_id, tool_use_id, tool, question, questions, ts, routed_to, routed_to_id, routed_message_id, escalated_ts, escalated_reason, resolved_ts, resolution_reason, answer, decision_kind, answered_via, answered_by, answered_by_id}` (names resolve dynamically from stable IDs and fall back to the recorded name once forgotten). `open=1` filters to unresolved approvals (`resolved_ts` is null); `session=<name>` filters by that session's stable ID (unknown name returns 404) |
 | `GET /user-alerts?after` · `POST /user-alerts/seen` · `POST /user-alerts/{id}/seen` | alerts for the user; each has `session` (the current name, null once it left the board) and `session_id` (stable across renames). Routed/escalated permission alerts expose `data.approval_id`, `data.routed_to` / `data.routed_to_id`, `data.routed_message_id`, `data.escalated_from` / `data.escalated_from_id`, `data.escalated_reason`, `data.escalated_ts`, and `data.resolution` (`reason`, `answer`, `answered_via`, `answered_by`, `answered_by_id`, `decision_kind`) with dynamic name resolution. `secret_request` alerts expose folded `state`, `file_path`, `target_file_written`, `provided_ts`, `declined_ts`, `decline_reason`, and `revoked_ts` in `data` and refresh on `secret_provided`, `secret_declined`, and `secret_revoked` |
 | `POST /provider-incidents/{id}/recover` | `{confirmed: true, hold_generation: integer}` confirms account recovery for the displayed hold and returns `{id, status}`. A superseded generation returns 409. Repeating the current confirmation adds no event. |
-| `GET/POST /telegram` · `/telegram/approve\|reject {chat_id,request_id}` · `/unlink` · `/block {user_id}` | Telegram settings, `linked` (null or `{chat_id,user_id,username,name}`) and at most one pending sender for the configured forum supergroup (`FLOTILLA_TELEGRAM_CHAT_ID`). Each pending request includes an opaque `request_id`. Approve and reject require both IDs and return 404 without a matching unexpired request. |
+| `GET/POST /telegram` · `/telegram/approve\|reject {chat_id,request_id}` · `/unlink` · `/block {user_id}` | Telegram settings, `linked` (null or `{chat_id,user_id,username,name}`) and at most one pending sender for the configured forum supergroup (`FLOTILLA_TELEGRAM_CHAT_ID`). Each pending request includes an opaque `request_id`. Approve and reject require both IDs and return 404 without a matching unexpired request. Persisted state in `state/telegram.json` (mode `0600`) stores `linked`, `topics` (`Questions`, `Approvals`, `Alerts`, `Agent alerts`), `kinds`, `muted_until`, `blocked`, `questions`, `ask_tool_answers`, `manager_cards`, and `secret_cards` (mapping `secret_request_id` to `{message_id, alert_id, text, cleaned?}` for tidy deletion without tracking secrets in `questions`). |
 | `POST /client-errors {message, stack, component_stack, url, user_agent, item, client_ts}` | `{ok: true}`; appends the page's error, with serve's `ts`, as one JSON line to `state/client-errors.log` (missing fields are null), never to the event log. A body over 64 KiB (65536 bytes) gives 413 |
 | `GET /version?since&until` | `{serve_commit, page, changes}`, for the deploy notice. `serve_commit` is the commit serve started on (`serve_revision`, null when git could not tell); `page` is `{build, commit}` from `frontend/dist/version.json`, read on each request, or null when the file is missing, not JSON or its `build` is not a non-empty string (a `commit` that is not a string is null). `changes` is null unless both `since` and `until` are given; then `{changes: [{commit, subject}], more, history}`: the commits of `until` that `since` lacks, newest first, full ids and first lines, at most 10, `more` the rest, `history` `linear` (`since` is an ancestor of `until`), `diverged` (it is not) or `unknown` (a commit, the repo or git is missing; then no changes). `since` and `until` must be 7 to 40 lowercase hex digits, else 422 `since is not a commit id: <value>` (or `until`), checked before git runs; one without the other is 422 `since and until go together` |
 
@@ -239,7 +241,7 @@ load and core count. Reasons are `memory`, `swap`, `load`, `rss` or `cpu`. Curso
 `GET /board` projects an optional `provider_incident` field on held sessions with `id`, `scope`, `status`, `cause` and `resets_at`. The queue's held reason reads `provider incident: <scope>`.
 Telegram sends one alert by default and waits up to five seconds for job attribution. Its `resource` kind can be turned off like other alert kinds.
 
-The backend helper `alert_metadata()` returns a map keyed by alert kind. Each entry has `title`, `telegram_default`, `telegram_topic`, `empty_topic` and `capabilities` flags for delivery, approval, attribution and wakeup behavior. This is separate from the settings schema.
+The backend helper `alert_metadata()` returns a map keyed by alert kind. Each entry has `title`, `telegram_default`, `telegram_topic` (`Questions`, `Approvals`, `Alerts`, or `Agent alerts` for `agent_alert`), `empty_topic` and `capabilities` flags for delivery, approval, attribution and wakeup behavior. This is separate from the settings schema.
 
 OOM-kill alerts have kind `oom_kill` and data `{oom_id, source, kind, host, pid, comm, command, container, image, finished_at, rss_bytes, rss_mb, cgroup, inferred, count, run_id, run_name, occurred_ts}`. `source` is `journalctl`, `dmesg`, `cgroup`, `vmstat`, or `docker`; New alerts cover only attributed Flotilla processes and labeled containers (`kind` is `process` or `container`). Unattributed shared-host `vmstat` increments are suppressed. Telegram uses the `oom_kill` kind, enabled by default and sent immediately to the `Alerts` topic without waiting for attribution. Tracked runs returned by `GET /runs` and `runs(all=true)` include `oom_killed` (boolean, default `false`) and `oom_kill_id` (string or `null`); an OOM-killed run's `run` alert sets `data.oom_killed: true`, `data.oom_kill_id`, and `data.telegram_eligible: true`.
 
@@ -327,12 +329,12 @@ Serve keeps one `RunnerLink` per running session: it subscribes, follows busy an
 | `peer_delivered {id}` | Clears a re-queued peer envelope (`peer_queued`) after it is re-delivered without emitting a duplicate `message` event |
 | `peer_delivery_receipt {id, session}` | Records the first initial delivery time using the event timestamp and clears the matching initial envelope for that stable recipient. Repeating the receipt leaves the first timestamp intact. |
 | `message` | a message: `via` `flotilla` (between sessions, ids `m<n>`, with kind, card, re, delivery and optional reply_required), `user` (from the page) or observed (Claude's own SendMessage) |
-| `message_closed` `message_redelivered` | user actions on a flotilla message: `message_closed {id, by: "user"}` folds into `board["closed_messages"][id]` and pops `peer_queue`; `message_redelivered {id, to, by: "user"}` folds into `board["redelivered"][id]` |
+| `message_closed` `message_redelivered` | `message_closed {id, by}` (including `by: "session"` when the asking session cancels a routed question) folds into `board["closed_messages"][id]` and pops `peer_queue`; `message_redelivered {id, to, by: "user"}` folds into `board["redelivered"][id]` |
 | `refused` | a refused message, with the reason |
 | `card` | a card (task), ids `c<n>`; its state follows the messages that carry it |
 | `user_send` `user_send_state` | the user's send queue (ids `u<n>`) |
 | `workspace` `workspace_update` `workspace_delete` `workspace_fact` `workspace_fact_update` `workspace_fact_delete` `note` `note_update` `note_delete` | workspaces, workspace shared facts (ids `f<n>`, keeping stable `author_session` and last `author_name` across renames and forgets; deleted when their workspace is deleted), and notes |
-| `user_question` `user_question_escalated` `user_answer` `user_question_dismissed {id}` | `ask_user` questions (IDs `q<n>`). `user_question` carries optional `routed_to` (stable manager ID), `routed_to_name`, and `routed_message_id`. `user_question_escalated {id, from_manager, reason}` records escalation back to the user. `user_answer` carries optional `answered_via` (`"user"\|"manager"`, default `"user"`), `answered_by`, `answered_by_name`, and `message_id`. Dismissal folds the event time into `dismissed_ts`. Close events carry `telegram_message` (null for an external close or `{chat_id, message_id}` for a Telegram close) to reconcile saved cards after restart |
+| `user_question` `user_question_escalated` `user_answer` `user_question_dismissed {id}` | `ask_user` questions (IDs `q<n>`). `user_question` carries optional `routed_to` (stable manager ID), `routed_to_name`, and `routed_message_id`. `user_question_escalated {id, from_manager, reason}` records escalation back to the user. `user_answer` carries optional `answered_via` (`"user"\|"manager"`, default `"user"`), `answered_by`, `answered_by_name`, and `message_id`. Dismissal folds the event time into `dismissed_ts`. Session dismissals also record `dismissed_by: "session"` and optional `dismiss_reason` on the event and question. Close events carry `telegram_message` (null for an external close or `{chat_id, message_id}` for a Telegram close) to reconcile saved cards after restart |
 | `secret_request` `secret_provided` `secret_declined` `secret_revoked` | Private secret requests (IDs `sr<n>`, all with `NAME_FIELDS = ()`, folded into `board["secret_requests"]`, metadata only). These events never store plaintext values, lengths, prefixes, or hashes. `secret_request` records `{id, session, name, label, description, env_var, target_file}`; `secret_provided` records `{id, session, name, label, env_var, file_path, target_file, target_file_written}`; `secret_declined` records `{id, session, name, label, env_var, reason}`; `secret_revoked` records `{id, session, name, label, env_var, file_path}`. |
 | `driver_approval_routed` `driver_approval_escalated` `driver_approval_resolved` | routed driver permission prompts (IDs `da<n>`, all with `NAME_FIELDS = ()`, folded into `board["driver_approvals"]`). `driver_approval_routed` records `id`, `session` (worker stable ID), `driver_question_id`, `tool_use_id`, `tool`, `question`, `questions`, `routed_to` (manager stable ID), `routed_to_name`, and `routed_message_id`. `driver_approval_escalated` records `id`, `from_manager` (stable ID), and `reason`. `driver_approval_resolved` records `id`, `reason` (`"answered"\|"cancelled"`), `answer`, `decision_kind`, `answered_via` (`"manager"\|"user"\|null`), `answered_by` (stable ID or null), and `answered_by_name` |
 | `user_alert` `user_alert_seen` `user_alert_resolved` | alerts for the user (ids `ua<n>`): question (including `source: "driver"`, `kind: "permission"` or `kind: "question"`), long_tool, usage, session_error, run, telegram_intruder, agent_alert (from `alert_user`; never resolved), new_message (unread completed assistant reply; `data: {reply_ts, first_unread_ts, unread_count, delay_minutes, preview}`), guardrail (observe-mode guardrail hit; `data: {mode, rule, tool, reason, target, target_session, command}`). `user_alert_resolved` carries optional `resolution` (`{reason: "answered"\|"cancelled", answer?, telegram_message?}`), folded onto `board["user_alerts"][id]["resolution"]` and exposed (without `telegram_message`) under `alert.data.resolution` |
@@ -369,9 +371,13 @@ Serve keeps one `RunnerLink` per running session: it subscribes, follows busy an
 | `file_ping {id, key, session, path, size_bytes, written_ts, likely?}` | The user asked an owning session about a file (ids `f<n>`). Folded with `ts` for cooldown and `notified_ts: null` until delivery |
 | `file_ping_notified {ids}` | The pings reached the owning sessions. Sets `notified_ts` on each folded ping |
 
+## Cancelling a question
+
+The MCP tool `dismiss_question(id, reason=None)` returns the updated question view. Pass the string ID from `ask_user`, such as `q42`. Only the session that asked can dismiss its open question. Delegates, empty or unknown IDs, questions owned by another session and closed questions are refused with code 2. The optional string reason is trimmed and limited to 500 characters. Null or blank reasons are omitted. Dismissal resolves open alerts and closes any pending manager message without queueing a reply.
+
 ## Delegates
 
-Sessions and delegates share the `Driver` interface. A delegate uses a non-interactive `PermissionPolicy` (`full`, `edit` or `read`). Serve refuses delegate `ask_user` calls at every access level. Return the question to the caller. The delegate `EventSink` forwards `subagent_delivered` and `rate_limit` events while keeping turn and context updates local. The runner tags quota readings with the delegate’s `driver`. Serve uses that field ahead of the caller’s driver to identify provider windows in `GET /api/usage-left`. For a cross-driver reading the logged `session` is null, so a rejection cannot be charged to the caller.
+Sessions and delegates share the `Driver` interface. A delegate uses a non-interactive `PermissionPolicy` (`full`, `edit` or `read`). Serve refuses delegate `ask_user` and `dismiss_question` calls at every access level. Return the question to the caller. The delegate `EventSink` forwards `subagent_delivered` and `rate_limit` events while keeping turn and context updates local. The runner tags quota readings with the delegate’s `driver`. Serve uses that field ahead of the caller’s driver to identify provider windows in `GET /api/usage-left`. For a cross-driver reading the logged `session` is null, so a rejection cannot be charged to the caller.
 
 The MCP `delegate` tool accepts `driver` as `claude`, `antigravity`, or `codex`. Omit it or pass null to use Antigravity. The optional `model` selects which model the chosen driver uses. Claude and Codex selection requires a runner that advertises the chosen driver in `delegate_drivers` on subscribe. `delegate_send` follows the saved driver and native conversation ID. When a managed delegate launch has an uncertain reply, serve can send `delegate_start_status {id}`. The runner returns `started` and closes a still-unregistered ID to a delayed start.
 
@@ -618,17 +624,19 @@ include `worktree`, `branch`, and terminal `changed_files` alongside
 ### Manager actions
 
 `GET /api/settings` and the partial `POST /api/settings` expose `manager_start_session`,
-`manager_edit_peers`, and `manager_control_sessions`, independently `off`, `ask`, or `on` with default `off`.
+`manager_edit_peers`, `manager_control_sessions`, and `manager_forget_sessions`, independently `off`, `ask`, or `on` with default `off`.
 `GET /api/board` includes the folded `settings` object.
 A manager session can override these through `POST /api/sessions/{name}/manager-start-session-settings`,
-`POST /api/sessions/{name}/manager-edit-peers-settings`, and
-`POST /api/sessions/{name}/manager-control-sessions-settings`. Each takes and returns the matching
+`POST /api/sessions/{name}/manager-edit-peers-settings`,
+`POST /api/sessions/{name}/manager-control-sessions-settings`, and
+`POST /api/sessions/{name}/manager-forget-sessions-settings`. Each takes and returns the matching
 property with a mode or `null` to inherit. Worker sessions cannot override these policies.
 
 Managers can call `start_session` for a full worker, `set_pair` for a direct, in-scope
-peer pair, or the managed-session control tools (`compact_session`, `reload_session`,
-`stop_session`, `resume_session`, `interrupt_session`, `set_session_model_effort`, `set_session_guardrails`,
-`set_session_summary`, and `rename_session`). Ask returns `pending_approval` with a request ID.
+peer pair, `forget_session` for a stopped managed session, or the managed-session control tools
+(`compact_session`, `reload_session`, `stop_session`, `resume_session`, `interrupt_session`,
+`set_session_model_effort`, `set_session_guardrails`, `set_session_summary`, and `rename_session`).
+Ask returns `pending_approval` with a request ID.
 The Bell, inline manager chat, and linked Telegram use the same decision handler, available at
 `POST /api/session-start-requests/{request_id}/decision` with `{"decision":"allow"}` or
 `{"decision":"deny"}`. Results give `request_id` and `status`. A claimed request is `starting`
@@ -641,8 +649,9 @@ The `manager_action_requested`, `manager_action_decided`, `manager_action_finish
 `manager_action_notified` events preserve the request, first decision, terminal result,
 and accepted delivery. `manager_session_control` records an audit trail (`manager`, `manager_name`,
 `target`, `target_name`, `tool`, `mode`, `request_id`, redacted `input`, `status`, `detail`) for
-every executed session control action in both `on` and `ask` modes. `session_manager_start_settings`,
-`session_manager_edit_peers_settings`, and `session_manager_control_sessions_settings` store the
+every executed session control or forget action in both `on` and `ask` modes. `session_manager_start_settings`,
+`session_manager_edit_peers_settings`, `session_manager_control_sessions_settings`, and
+`session_manager_forget_sessions_settings` store the
 overrides by stable session ID. Manager-created `session_new` events carry `started_by` with
 `session_id`, `session_name`, and `mode`. The board and session inspector expose `started_by`.
 Approved launches also record an internal `start_request_id` for recovery.

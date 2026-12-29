@@ -11,6 +11,7 @@ import {
   BranchesOutlined,
   HddOutlined,
   IdcardOutlined,
+  InboxOutlined,
   MessageOutlined,
   SettingOutlined,
   ToolOutlined,
@@ -26,6 +27,7 @@ import type { ReactNode } from 'react';
  */
 export const VIEW_ICONS: Record<Exclude<View, 'overview'> | NavGroupId, ReactNode> = {
   sessions: <UnorderedListOutlined aria-hidden="true" />,
+  'needs-me': <InboxOutlined aria-hidden="true" />,
   resources: <HddOutlined aria-hidden="true" />,
   runs: <FieldTimeOutlined aria-hidden="true" />,
   watches: <ClockCircleOutlined aria-hidden="true" />,

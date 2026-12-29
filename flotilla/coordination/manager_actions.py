@@ -1,6 +1,7 @@
 """Validate and execute manager actions, with durable decisions and outcome delivery."""
 
 import asyncio
+import inspect
 import logging
 import uuid
 from collections.abc import Callable as _Callable
@@ -41,11 +42,13 @@ SETTINGS = {
     "session_start": "manager_start_session",
     "peer_graph": "manager_edit_peers",
     "session_control": "manager_control_sessions",
+    "session_forget": "manager_forget_sessions",
 }
 DISABLED = {
     "session_start": "manager session creation is disabled",
     "peer_graph": "manager peer editing is disabled",
     "session_control": "manager session control is disabled",
+    "session_forget": "manager session forgetting is disabled",
 }
 logger = logging.getLogger(__name__)
 
@@ -490,6 +493,9 @@ class _Target(_NamedTuple):
         self.running()
         self.confirm(args)
 
+    def forget(self, _args):
+        return control.check_forget(self.server, self.name, self.session)
+
 
 async def _configure(server, name, args):
     """Apply changes in model-first order."""
@@ -521,11 +527,19 @@ class _Action(_NamedTuple):
     run: _Callable
     sdk: bool = True
     field: str | None = "message"
+    policy: str = "session_control"
 
 
 _ACTIONS = {
     "compact_session": _Action(
         CompactSessionInput, _Target.compact, _compact, field=None
+    ),
+    "forget_session": _Action(
+        SessionNameInput,
+        _Target.forget,
+        lambda s, n, a: control.forget(s, n, expected_session_id=a.get("target_id")),
+        sdk=False,
+        policy="session_forget",
     ),
     "interrupt_session": _Action(
         SessionNameInput, _Target.interrupt, lambda s, n, a: control.interrupt(s, n)
@@ -591,17 +605,26 @@ async def check_session_control(
         f"{target} is not an SDK session",
     )
     if spec := _ACTIONS.get(tool):
-        spec.check(_Target(server, target, session, manager), args)
+        checked = spec.check(_Target(server, target, session, manager), args)
+        if inspect.isawaitable(checked):
+            await checked
+            _refuse_if(
+                target not in managed_sessions(server, manager),
+                f"{target} is not a session you manage",
+            )
     return session
 
 
-async def run_session_control(server: "Server", tool: str, args: dict) -> dict:
+async def run_session_control(
+    server: "Server", tool: str, args: dict, *, target_id: str | None = None
+) -> dict:
     """Execute one validated session-control tool with server.lock released."""
     name = args["name"]
     if tool not in _ACTIONS:
         tool = "compact_session"
     spec = _ACTIONS[tool]
-    value = await spec.run(server, name, args)
+    run_args = args if target_id is None else {**args, "target_id": target_id}
+    value = await spec.run(server, name, run_args)
     result = {"status": "applied", "action": tool}
     if tool == "rename_session":
         result["old_name"], name = name, args["new_name"]
@@ -701,14 +724,22 @@ def _start_options(server, name, args):
     }
 
 
+def _policy_for(kind: str, tool: str) -> str:
+    """Resolve the policy key governing this manager action."""
+    if kind == "session_control" and tool in _ACTIONS:
+        return _ACTIONS[tool].policy
+    return kind
+
+
 async def request(server: "Server", manager: str, tool: str, args: dict) -> dict:
     """Validate before approval, and either execute or return the durable request ID."""
     kind = {"start_session": "session_start", "set_pair": "peer_graph"}.get(
         tool, "session_control"
     )
+    policy = _policy_for(kind, tool)
     async with server.lock:
         name = manager_name(server, manager)
-        mode = _enabled(server, name, kind)
+        mode = _enabled(server, name, policy)
         args = checked_input(tool, args)
         row = {"kind": kind, "manager": manager, "manager_name": name}
         if kind == "peer_graph":
@@ -727,7 +758,7 @@ async def request(server: "Server", manager: str, tool: str, args: dict) -> dict
             row["input"] = _start_options(server, name, args)
             await check_start(server, row["input"])
             control.worker_guardrails(server.log.board, name, args["guardrails"])
-            if _enabled(server, name, kind) == "on":
+            if _enabled(server, name, policy) == "on":
                 return await launch(server, name, row, "on")
             data = redacted_control_input(args)
             receipt = {"name": args["name"]}
@@ -735,7 +766,7 @@ async def request(server: "Server", manager: str, tool: str, args: dict) -> dict
         else:
             session = await check_session_control(server, name, tool, args)
             target_id, target = session["id"], args["name"]
-            mode = _enabled(server, name, kind)
+            mode = _enabled(server, name, policy)
             if mode == "ask":
                 row["input"] = {"tool": tool, "target_id": target_id, **args}
                 data = {"tool": tool, **redacted_control_input(args)}
@@ -816,7 +847,7 @@ async def _run_control(
     audit = _audit(manager, name, target_id, tool, args, request_id)
     target = args["name"]
     try:
-        result = await run_session_control(server, tool, args)
+        result = await run_session_control(server, tool, args, target_id=target_id)
         batch = _control_events(audit, row, result["name"], result=result)
     except Exception as error:
         if row is None:
@@ -850,12 +881,14 @@ async def execute_session_control(server: "Server", request_id: str) -> None:
         manager, name = row["manager"], row["manager_name"]
         try:
             name = manager_name(server, manager)
-            _enabled(server, name, "session_control")
+            policy = _policy_for("session_control", tool)
+            _enabled(server, name, policy)
             resolved = server.log.name_of(target_id)
             if resolved is None:
                 raise control.Refused("the target session is no longer on the board")
             args["name"] = resolved
             await check_session_control(server, name, tool, args)
+            _enabled(server, name, policy)
         except Exception as error:  # noqa: BLE001 - _detail logs unexpected failures
             audit = _audit(manager, name, target_id, tool, args, request_id)
             server.log.append_many(

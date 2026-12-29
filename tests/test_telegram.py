@@ -603,8 +603,8 @@ def edited_to(fake, mid):
 
 
 def test_button_press_answers_the_question(tg):
-    """Supergroup D14/D17. telegram-questions D4: pressing "2" answers with the option's label, edits the message to its text plus
-    "\n\nAnswered: sqlite" with no buttons, and answers the callback."""
+    """D5, Supergroup D14/D17: pressing "2" answers with the option's label, deletes the card via deleteMessage with
+    zero editMessageText calls, and answers the callback."""
     start_linked(tg)
     n, _, client = mcp_session(tg)
     qid, call, mid = question_message(tg, client, "Which database?", ["postgres", "sqlite"])
@@ -612,13 +612,8 @@ def test_button_press_answers_the_question(tg):
     update = tg.telegram.press(CHAT, mid, data)
     wait_for(lambda: answers(tg, qid), TG_WAIT)
     assert answers(tg, qid) in (["sqlite"], [["sqlite"]])
-    assert wait_for(lambda: edited_to(tg.telegram, mid), TG_WAIT, 0.03)
-    assert edited_to(tg.telegram, mid) == [
-        question_text(tg, n, "Which database?", ["postgres", "sqlite"]) + "\n\nAnswered: sqlite"
-    ]
-    [edit] = [c for c in tg.telegram.of("editMessageText") if str(c["params"].get("message_id")) == str(mid)]
-    assert (markup_of(edit["params"]) or {}).get("inline_keyboard", []) == []
-    assert edit["params"]["chat_id"] == CHAT
+    wait_deleted(tg.telegram, mid)
+    assert edited_to(tg.telegram, mid) == []
     cb = update["callback_query"]["id"]
     assert wait_for(
         lambda: [c for c in tg.telegram.of("answerCallbackQuery") if c["params"].get("callback_query_id") == cb],
@@ -631,7 +626,7 @@ def test_button_press_answers_the_question(tg):
 
 
 def test_dismiss_button_closes_question_without_queueing_an_answer(tg):
-    """D3/D5: Dismiss edits the option message, and stale actions cannot send an answer."""
+    """D5: Dismiss deletes the option message with zero editMessageText calls, and stale actions cannot send an answer."""
     start_linked(tg)
     name, _, client = mcp_session(tg)
     question_text_value = "Should the old plan stay?"
@@ -649,10 +644,8 @@ def test_dismiss_button_closes_question_without_queueing_an_answer(tg):
 
     update = tg.telegram.press(CHAT, mid, "dismiss")
     assert wait_for(lambda: callback_seen(update), TG_WAIT, 0.03)
-    assert wait_for(lambda: edited_to(tg.telegram, mid), TG_WAIT, 0.03)
-    assert edited_to(tg.telegram, mid) == [call["params"]["text"] + "\n\nDismissed"]
-    [edit] = [call for call in tg.telegram.of("editMessageText") if call["params"]["message_id"] == mid]
-    assert keyboard(edit) == []
+    wait_deleted(tg.telegram, mid)
+    assert edited_to(tg.telegram, mid) == []
     assert [event["id"] for event in events_of(tg, "user_question_dismissed")] == [qid]
     assert tg.get_json("/api/user-questions?open=1") == []
 
@@ -720,10 +713,10 @@ def test_other_prompt_quotes_first_line_cut_to_200(shared_tg):
 
 
 def test_reply_to_other_prompt_answers_and_edits_the_question(shared_tg):
-    """telegram-questions D6: a text reply to the Other prompt answers the question with the text and edits the question
-    message (not the prompt) to its text plus "\n\nAnswered: mysql"."""
+    """D5, D11, D12: a text reply to the Other prompt answers the question with the text and deletes the question card,
+    ForceReply prompt, and user reply with zero editMessageText calls."""
     tg = shared_tg
-    n, client = tg._shared_w1
+    _, client = tg._shared_w1
     qid, call, mid = question_message(tg, client, "Which database?", ["postgres", "sqlite"])
     before_d = len(tg.telegram.delivered)
     press_other(tg, call, mid)
@@ -733,28 +726,29 @@ def test_reply_to_other_prompt_answers_and_edits_the_question(shared_tg):
         0.03,
     )
     prompt_mid = delivered_id(tg.telegram, lambda t: t.startswith(OTHER_PROMPT), after=before_d)
-    tg.telegram.message(CHAT, "mysql", reply_to=prompt_mid)
+    upd = tg.telegram.message(CHAT, "mysql", reply_to=prompt_mid)
     wait_for(lambda: answers(tg, qid), TG_WAIT)
     assert answers(tg, qid) == ["mysql"]
-    assert wait_for(lambda: edited_to(tg.telegram, mid), TG_WAIT, 0.03)
-    assert edited_to(tg.telegram, mid) == [
-        question_text(tg, n, "Which database?", ["postgres", "sqlite"]) + "\n\nAnswered: mysql"
-    ]
-    assert edited_to(tg.telegram, prompt_mid) == []
+    wait_deleted(tg.telegram, mid)
+    wait_deleted(tg.telegram, prompt_mid)
+    wait_deleted(tg.telegram, upd["message"]["message_id"])
+    assert edited_to(tg.telegram, mid) == edited_to(tg.telegram, prompt_mid) == []
 
 
 def test_answered_edit_cuts_the_answer_to_500(shared_tg):
-    """telegram-questions D9: the "Answered: <answer>" edit cuts the answer to 500 characters; the answer itself is
-    whole."""
+    """D13: when deleteMessage is refused, the fallback "Answered: <answer>" edit cuts the answer to 500 characters;
+    the answer itself is whole."""
     tg = shared_tg
     n, client = tg._shared_w1
     qid, _, mid = question_message(tg, client, "Describe the plan")
+    tg.telegram.delete_failures.add(mid)
     answer = "Plan " + "".join(f"p{i:03d}" for i in range(200))
     tg.telegram.message(CHAT, answer, reply_to=mid)
     wait_for(lambda: answers(tg, qid), TG_WAIT)
     assert answers(tg, qid) == [answer]
     assert wait_for(lambda: edited_to(tg.telegram, mid), TG_WAIT, 0.03)
     [edit] = edited_to(tg.telegram, mid)
+    assert deletes_for(tg.telegram, mid) == [{"chat_id": CHAT, "message_id": mid}]
     head = question_text(tg, n, "Describe the plan") + "\n\nAnswered: "
     assert edit.startswith(head), edit[:300]
     shown = edit[len(head) :]
@@ -762,14 +756,16 @@ def test_answered_edit_cuts_the_answer_to_500(shared_tg):
 
 
 def test_text_reply_answers_the_question(shared_tg):
-    """TG4: a text reply to the question message calls the answer with the text and edits the message."""
+    """D5, D11: a text reply to the question message answers with the text and deletes both the card and user reply."""
     tg = shared_tg
     _, client = tg._shared_w1
     qid, _, mid = question_message(tg, client, "What should the release be called?")
-    tg.telegram.message(CHAT, "Release Aurora", reply_to=mid)
+    upd = tg.telegram.message(CHAT, "Release Aurora", reply_to=mid)
     wait_for(lambda: answers(tg, qid), TG_WAIT)
     assert answers(tg, qid) == ["Release Aurora"]
-    assert wait_for(lambda: [t for t in edited_to(tg.telegram, mid) if "Answered: Release Aurora" in t], TG_WAIT, 0.03)
+    wait_deleted(tg.telegram, mid)
+    wait_deleted(tg.telegram, upd["message"]["message_id"])
+    assert edited_to(tg.telegram, mid) == []
 
 
 def already_replied(tg, after_cb=0, after_s=0):
@@ -837,15 +833,11 @@ def expect_edit(fake, mid, text):
 
 
 def test_closed_telegram_card_is_deleted_after_external_close(tg):
-    """backend-ops-wave2 D8b: API and CLI closes and dismiss edit the card in place with empty keyboard, retaining their normal queue behavior."""
+    """D5: API and CLI closes and dismiss delete the card with zero editMessageText calls, retaining normal queue behavior."""
     start_linked(tg)
-    for close, ending in (
-        ("api-answer", "Answered on board: One"),
-        ("cli-answer", "Answered on board: One"),
-        ("dismiss", "Dismissed on board"),
-    ):
+    for close in ("api-answer", "cli-answer", "dismiss"):
         name, _, client = mcp_session(tg)
-        qid, call, mid = question_message(tg, client, "Which report?", ["One", "Two"])
+        qid, _, mid = question_message(tg, client, "Which report?", ["One", "Two"])
         saved_card(tg, mid)
 
         mark_closed(tg, qid, close)
@@ -853,13 +845,14 @@ def test_closed_telegram_card_is_deleted_after_external_close(tg):
         queued = [item["text"] for item in tg.get_json(f"/api/sessions/{name}/queue")]
         expected = [] if close == "dismiss" else [f'Answer to your question {qid} ("Which report?"): One']
         assert queued == expected
-        expect_edit(tg.telegram, mid, call["params"]["text"] + "\n\n" + ending)
+        wait_deleted(tg.telegram, mid)
         tg_quiet()
-        assert deletes_for(tg.telegram, mid) == []
+        assert edited_to(tg.telegram, mid) == []
 
 
 def test_closed_telegram_card_falls_back_to_edit_when_delete_is_refused(tg):
-    """backend-ops-wave2 D8b: external close edits each card once in place with empty keyboard (no delete), also across restart."""
+    """D13, D15: when deleteMessage is refused (400), external close falls back once to editMessageText with empty
+    keyboard and stays cleaned across restart."""
     start_linked(tg)
     edits = []
     for close, given, ending in (
@@ -869,6 +862,7 @@ def test_closed_telegram_card_falls_back_to_edit_when_delete_is_refused(tg):
         _, _, client = mcp_session(tg)
         qid, call, mid = question_message(tg, client, "Which report?", ["One", "Two"])
         saved_card(tg, mid)
+        tg.telegram.delete_failures.add(mid)
 
         mark_closed(tg, qid, close, given)
         edit_text = call["params"]["text"] + "\n\n" + ending
@@ -880,18 +874,14 @@ def test_closed_telegram_card_falls_back_to_edit_when_delete_is_refused(tg):
     start_tg(tg)
     tg_quiet()
     for mid, edit_text in edits:
-        assert deletes_for(tg.telegram, mid) == []
+        assert deletes_for(tg.telegram, mid) == [{"chat_id": CHAT, "message_id": mid}]
         assert edited_to(tg.telegram, mid) == [edit_text]
 
 
 def test_closed_telegram_card_edits_only_the_origin_and_deletes_duplicates(shared_tg):
-    """Supergroup D16. backend-ops-wave2 D8b: Both the Telegram origin and duplicate copy are edited in place with empty keyboard (no deleteMessage)."""
-    for source, ending in (
-        ("option", "Answered: One"),
-        ("dismiss", "Dismissed"),
-        ("reply", "Answered: One"),
-        ("other", "Answered: One"),
-    ):
+    """D5, D11, D12: Both the Telegram origin and duplicate copy (plus ForceReply prompt and user reply) are deleted
+    with zero editMessageText calls."""
+    for source in ("option", "dismiss", "reply", "other"):
         tg = shared_tg
         _, client = tg._shared_w1
         qid, call, mid = question_message(tg, client, "Which report?", ["One", "Two"])
@@ -916,6 +906,8 @@ def test_closed_telegram_card_edits_only_the_origin_and_deletes_duplicates(share
         assert tg.telegram.bot_message(CHAT, duplicate)["message_thread_id"] == 707
         mid, duplicate = duplicate, mid
 
+        user_mid = None
+        prompt = None
         if source == "other":
             before_other = len(tg.telegram.delivered)
             press_other(tg, call, mid)
@@ -928,30 +920,33 @@ def test_closed_telegram_card_edits_only_the_origin_and_deletes_duplicates(share
                 0.2,
             )
             prompt = delivered_id(tg.telegram, lambda text: text.startswith(OTHER_PROMPT), after=before_other)
-            tg.telegram.message(CHAT, "One", reply_to=prompt)
+            user_mid = tg.telegram.message(CHAT, "One", reply_to=prompt)["message"]["message_id"]
         elif source == "reply":
-            tg.telegram.message(CHAT, "One", reply_to=mid)
+            user_mid = tg.telegram.message(CHAT, "One", reply_to=mid)["message"]["message_id"]
         else:
             label = "Dismiss" if source == "dismiss" else "1"
             tg.telegram.press(CHAT, mid, dict(buttons(call))[label])
 
-        expect_edit(tg.telegram, mid, call["params"]["text"] + "\n\n" + ending)
-        expect_edit(tg.telegram, duplicate, call["params"]["text"] + "\n\n" + ending)
+        wait_deleted(tg.telegram, mid)
+        wait_deleted(tg.telegram, duplicate)
+        assert edited_to(tg.telegram, mid) == edited_to(tg.telegram, duplicate) == []
         kind = "user_question_dismissed" if source == "dismiss" else "user_answer"
         [event] = [event for event in events_of(tg, kind) if event["id"] == qid]
         assert event["telegram_message"] == {"chat_id": CHAT, "message_id": mid}
-        assert deletes_for(tg.telegram, mid) == deletes_for(tg.telegram, duplicate) == []
-        if source == "other":
-            assert deletes_for(tg.telegram, prompt) == edited_to(tg.telegram, prompt) == []
+        if user_mid is not None:
+            wait_deleted(tg.telegram, user_mid)
+        if prompt is not None:
+            wait_deleted(tg.telegram, prompt)
+            assert edited_to(tg.telegram, prompt) == []
 
 
 def test_closed_telegram_card_reconciles_external_close_after_restart(tg):
-    """backend-ops-wave2 D8b: Edit both copies in place after restart despite mute and disabled notifications."""
+    """D5, D15: Delete both copies after restart despite mute and disabled notifications."""
     start_linked(tg)
     _, _, client = mcp_session(tg)
-    qid, call, mid = question_message(tg, client, "Which report?", ["One", "Two"])
+    qid, _, mid = question_message(tg, client, "Which report?", ["One", "Two"])
     before = len(tg.telegram.delivered)
-    copy_call = reply(tg, "/questions")
+    reply(tg, "/questions")
     copy = delivered_id(tg.telegram, lambda t: "Which report?" in t, after=before)
     saved_card(tg, copy)
     _, _, open_mid = question_message(tg, client, "Which day?")
@@ -967,19 +962,20 @@ def test_closed_telegram_card_reconciles_external_close_after_restart(tg):
     tg.stop_server()
 
     start_tg(tg)
-    expect_edit(tg.telegram, mid, call["params"]["text"] + "\n\nDismissed on board")
-    expect_edit(tg.telegram, copy, copy_call["params"]["text"] + "\n\nDismissed on board")
-    assert deletes_for(tg.telegram, mid) == deletes_for(tg.telegram, copy) == []
+    wait_deleted(tg.telegram, mid)
+    wait_deleted(tg.telegram, copy)
+    assert edited_to(tg.telegram, mid) == edited_to(tg.telegram, copy) == []
     assert deletes_for(tg.telegram, open_mid) == edited_to(tg.telegram, open_mid) == []
 
 
 @pytest.mark.parametrize("origin", ["telegram", "board"])
 def test_failed_card_edit_recovers_after_restart(tg, origin):
-    """Replay a failed edit once, preserving the original answer source and avoiding deletion."""
+    """D13, D15: Replay a failed fallback edit after restart when deleteMessage is refused, preserving answer origin."""
     start_linked(tg)
     _, _, client = mcp_session(tg)
     qid, call, mid = question_message(tg, client, "Which report?", ["One", "Two"])
     saved_card(tg, mid)
+    tg.telegram.delete_failures.add(mid)
     tg.telegram.edit_failures.add(mid)
     text = call["params"]["text"]
     if origin == "telegram":
@@ -996,12 +992,12 @@ def test_failed_card_edit_recovers_after_restart(tg, origin):
     tg.telegram.edit_failures.clear()
     start_tg(tg)
     assert wait_for(lambda: edited_to(tg.telegram, mid) == [*attempts, expected], 12, 0.2)
-    assert deletes_for(tg.telegram, mid) == []
+    assert len(deletes_for(tg.telegram, mid)) >= 2
 
 
 @pytest.mark.parametrize("source", ["alert", "command"])
 def test_closed_telegram_card_cleans_up_when_send_was_in_flight(tg, source):
-    """D5: Closing during the Bot API request cleans the message returned later."""
+    """D15: Closing during the Bot API request deletes the message returned later with zero editMessageText calls."""
     start_linked(tg)
     _, _, client = mcp_session(tg)
     if source == "command":
@@ -1021,9 +1017,8 @@ def test_closed_telegram_card_cleans_up_when_send_was_in_flight(tg, source):
 
     assert wait_for(lambda: any("Which report?" in params["text"] for params, _ in tg.telegram.delivered), TG_WAIT, 0.2)
     mid = delivered_id(tg.telegram, lambda text: "Which report?" in text)
-    sent_text = next(params["text"] for params, m in tg.telegram.delivered if m == mid)
-    expect_edit(tg.telegram, mid, sent_text + "\n\nDismissed on board")
-    assert deletes_for(tg.telegram, mid) == []
+    wait_deleted(tg.telegram, mid)
+    assert edited_to(tg.telegram, mid) == []
 
 
 def test_closed_telegram_card_discards_an_unsent_question(tg):
@@ -1055,19 +1050,19 @@ def test_closed_telegram_card_discards_an_unsent_question(tg):
 
 
 def test_closed_telegram_card_is_cleaned_with_question_notifications_disabled(shared_tg):
-    """backend-ops-wave2 D8b: Disabled question notifications still allow edit-in-place cleanup of an already delivered card."""
+    """D15: Disabled question notifications still allow deleteMessage cleanup of an already delivered card."""
     tg = shared_tg
     _, client = tg._shared_w1
-    qid, call, mid = question_message(tg, client, "Which report?", ["One", "Two"])
+    qid, _, mid = question_message(tg, client, "Which report?", ["One", "Two"])
     _, _, unchanged = question_message(tg, client, "Which day?")
     saved_card(tg, mid)
     set_kind(tg, "question", False)
 
     mark_closed(tg, qid, "dismiss")
     assert tg.post_json(f"/api/user-questions/{qid}/dismiss", {})[0] == 409
-    expect_edit(tg.telegram, mid, call["params"]["text"] + "\n\nDismissed on board")
+    wait_deleted(tg.telegram, mid)
     tg_quiet()
-    assert deletes_for(tg.telegram, mid) == []
+    assert edited_to(tg.telegram, mid) == []
     assert deletes_for(tg.telegram, unchanged) == edited_to(tg.telegram, unchanged) == []
 
 
@@ -1081,8 +1076,8 @@ def closed_card_with_one_option_answer(tg):
 
 
 def test_external_close_edits_in_place_without_deleting(shared_tg):
-    """backend-ops-wave2 D8b: Board-side answer edits the card directly to 'Answered on board: One' with empty
-    inline keyboard and never calls deleteMessage."""
+    """D13: When deleteMessage returns 400 refused, board-side answer makes zero delete retries and immediately falls
+    back to editMessageText with 'Answered on board: One' and empty inline keyboard."""
     tg = shared_tg
     qid, _, mid, closed_text = closed_card_with_one_option_answer(tg)
     tg.telegram.delete_always[mid] = 400
@@ -1090,7 +1085,7 @@ def test_external_close_edits_in_place_without_deleting(shared_tg):
     mark_closed(tg, qid, "api-answer", "One")
     expect_edit(tg.telegram, mid, closed_text)
     tg_quiet()
-    assert deletes_for(tg.telegram, mid) == []
+    assert deletes_for(tg.telegram, mid) == [{"chat_id": CHAT, "message_id": mid}]
     assert edited_to(tg.telegram, mid) == [closed_text]
 
 
@@ -1994,10 +1989,11 @@ def test_empty_questions_and_general_help(tg):
 
 
 def test_other_on_topic_copy_after_restart(tg):
-    """D14, D16, backend-ops-wave2 D8b: A persisted Other prompt answers the copy and edits both cards in place with empty keyboard."""
+    """D5, D11, D12: A persisted Other prompt answers the copy and deletes both cards, the ForceReply prompt, and the
+    user reply with zero editMessageText calls."""
     fake = start_linked(tg)
     _, _, client = mcp_session(tg)
-    qid, orig_call, original = question_message(tg, client, "Release branch?", ["main"])
+    qid, _, original = question_message(tg, client, "Release branch?", ["main"])
     before = len(fake.delivered)
     copy = reply(tg, "/questions")
     mid = delivered_id(fake, lambda t: "Release branch?" in t, after=before)
@@ -2009,14 +2005,18 @@ def test_other_on_topic_copy_after_restart(tg):
     tg_quiet()
     tg.stop_server()
     start_tg(tg)
-    processed(fake, fake.message(CHAT, "unrelated", thread=707))
+    unrelated_upd = fake.message(CHAT, "unrelated", thread=707)
+    processed(fake, unrelated_upd)
     assert answers(tg, qid) == []
-    processed(fake, fake.message(CHAT, "release", reply_to=prompt_mid))
-    expect_edit(fake, original, orig_call["params"]["text"] + "\n\nAnswered: release")
-    expect_edit(fake, mid, copy["params"]["text"] + "\n\nAnswered: release")
-    assert deletes_for(fake, original) == deletes_for(fake, mid) == []
+    assert deletes_for(fake, unrelated_upd["message"]["message_id"]) == []
+    ans_upd = fake.message(CHAT, "release", reply_to=prompt_mid)
+    processed(fake, ans_upd)
+    wait_deleted(fake, original)
+    wait_deleted(fake, mid)
+    wait_deleted(fake, prompt_mid)
+    wait_deleted(fake, ans_upd["message"]["message_id"])
+    assert edited_to(fake, original) == edited_to(fake, mid) == edited_to(fake, prompt_mid) == []
     assert answers(tg, qid) in (["release"], [["release"]])
-    assert deletes_for(fake, prompt_mid) == edited_to(fake, prompt_mid) == []
 
 
 def start_with_topics(tg, topics):
@@ -2029,24 +2029,26 @@ def start_with_topics(tg, topics):
 
 
 def test_missing_alert_topic_recovered_once(tg):
-    """D4: Replace only Alerts, retry in order and persist the replacement."""
+    """D4: Replace only Agent alerts, retry in order and persist the replacement."""
     start_with_topics(tg, TOPICS)
     fake = tg.telegram
     _, _, client = mcp_session(tg)
-    fake.topic_script["Alerts"] = [404]
+    fake.topic_script["Agent alerts"] = [404]
     fake.send_errors.append((400, "Bad Request: message thread not found"))
     for text in ("notice one", "notice two"):
         client.call("alert_user", text=text)
     assert wait_for(lambda: any("notice two" in p["text"] for p, _ in fake.delivered), TG_WAIT)
-    assert json.loads((tg.state / "telegram.json").read_text())["topics"] == {**TOPICS, "Alerts": 404}
+    assert json.loads((tg.state / "telegram.json").read_text())["topics"] == {**TOPICS, "Agent alerts": 404}
     tg.stop_server()
     start_tg(tg)
     _, _, client = mcp_session(tg, name="later")
     client.call("alert_user", text="notice three")
     assert wait_for(lambda: any("notice three" in p["text"] for p, _ in fake.delivered), TG_WAIT)
-    assert [(c["params"]["chat_id"], c["params"]["name"]) for c in fake.of("createForumTopic")] == [(CHAT, "Alerts")]
+    assert [(c["params"]["chat_id"], c["params"]["name"]) for c in fake.of("createForumTopic")] == [
+        (CHAT, "Agent alerts")
+    ]
     assert [c["params"]["message_thread_id"] for c in fake.sent() if "notice " in c["params"]["text"]] == [
-        303,
+        505,
         404,
         404,
         404,
@@ -2059,7 +2061,7 @@ def test_missing_alert_topic_recovered_once(tg):
 
 
 def test_send_errors_do_not_replace_topics(tg):
-    """D5: Retry a 500 on the same thread and drop an unrelated 400."""
+    """D4: Retry a 500 on the same Agent alerts thread and drop an unrelated 400."""
     start_with_topics(tg, TOPICS)
     fake = tg.telegram
     _, _, client = mcp_session(tg)
@@ -2075,14 +2077,14 @@ def test_send_errors_do_not_replace_topics(tg):
         (p["message_thread_id"], p["text"].splitlines()[1])
         for p in (c["params"] for c in fake.sent())
         if "[agent_alert]" in p["text"]
-    ] == [(303, "retry this"), (303, "retry this"), (303, "drop this"), (303, "last notice")]
+    ] == [(505, "retry this"), (505, "retry this"), (505, "drop this"), (505, "last notice")]
 
 
 def test_failed_topic_creation_never_sends_to_general(tg):
-    """D5: A failed Questions creation cannot leak the card to General or Alerts."""
+    """D4: A failed Questions creation cannot leak the card to General or Alerts."""
     fake = tg.telegram
     fake.topic_script["Questions"] = ["Bad Request: not enough rights"] * 10
-    start_with_topics(tg, {"Approvals": 202, "Alerts": 303})
+    start_with_topics(tg, {"Approvals": 202, "Alerts": 303, "Agent alerts": 505})
     _, _, client = mcp_session(tg)
     client.call("ask_user", question="Missing topic?")
     client.call("alert_user", text="Finished dispatch")

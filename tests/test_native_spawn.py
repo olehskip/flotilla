@@ -46,12 +46,12 @@ from test_starred import AUTH, add_session
 from test_telegram import (
     CHAT,
     TG_WAIT,
-    deletes_for,
     delivered_id,
-    expect_edit,
+    edited_to,
     link,
     saved_card,
     start_tg,
+    wait_deleted,
     wait_sent,
 )
 from test_telegram import tg as tg_fixture
@@ -935,12 +935,10 @@ def test_spawn_board_and_telegram(tg, monkeypatch, driver):
         old.append((qid, mid, dict(buttons(card))["Allow"]))
         if i % 2 == 0:
             tg.telegram.press(CHAT, mid, dict(buttons(card))[choice])
-            outcome = f"Answered: {choice}"
         else:
             assert post(tg, answer, {"answers": {text: choice}}) == (200, {"id": qid, "answered": True})
-            outcome = f"Answered on board: {choice}"
-        expect_edit(tg.telegram, mid, card["params"]["text"] + "\n\n" + outcome)
-        assert deletes_for(tg.telegram, mid) == []
+        wait_deleted(tg.telegram, mid)
+        assert edited_to(tg.telegram, mid) == []
         if driver == "claude":
             [path] = wait_for(
                 lambda sid=sid, previous=previous: list(set(result_files(tg, sid)) - previous), TG_WAIT, 0.05

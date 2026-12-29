@@ -11,8 +11,8 @@ jobs:
     name: Documentation checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.13"
       - run: uv sync
@@ -22,8 +22,8 @@ jobs:
     name: Frontend checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -40,8 +40,8 @@ jobs:
     name: VS Code extension checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -54,15 +54,19 @@ jobs:
           npm test
 
   pytest:
-    name: Python test suite
+    name: Python test suite (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       CI: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install GNU screen
         run: sudo apt-get update && sudo apt-get install -y screen
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -71,8 +75,16 @@ jobs:
         run: |
           npm ci
           npm run build
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.13"
       - run: uv sync
-      - run: uv run pytest
+      - name: Run Python test suite
+        run: |
+          FILES=$(python3 -c '
+          import glob
+          files = sorted(glob.glob("tests/test_*.py"))
+          shard = int("${{ matrix.shard }}") - 1
+          print(" ".join(f for i, f in enumerate(files) if i % 4 == shard))
+          ')
+          uv run pytest $FILES

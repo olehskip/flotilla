@@ -1762,17 +1762,28 @@ describe("D3–D6: extension integration with mock vscode", () => {
       assert.equal(wordThread.label, 'Review L1');
       assert.notEqual(harness.contextKeys.get("flotilla.hasReviewComments"), true);
 
-      // Submitting text via addReviewComment consumes the pending selection context.
+      // Submitting text via addReviewComment consumes the pending selection context
+      // and collapses the saved thread so it does not float over lines below.
       await harness.executeCommand("flotilla.addReviewComment", {
         text: "rename this helper",
         thread: wordThread,
       });
       assert.equal(wordThread.canReply, false);
-      assert.equal(wordThread.collapsibleState, 1); // Expanded
+      assert.equal(wordThread.collapsibleState, 0); // Collapsed
       assert.equal(wordThread.label, '→ alpha · L1');
       assert.equal(wordThread.comments.length, 1);
       assertMarkdownBody(wordThread.comments[0], "rename this helper");
       assert.equal(harness.contextKeys.get("flotilla.hasReviewComments"), true);
+
+      // Editing re-expands the thread; saving or cancelling collapses it again.
+      await harness.executeCommand("flotilla.editReviewComment", wordThread.comments[0]);
+      assert.equal(wordThread.collapsibleState, 1); // Expanded
+      await harness.executeCommand("flotilla.cancelEditReviewComment", wordThread.comments[0]);
+      assert.equal(wordThread.collapsibleState, 0); // Collapsed
+      await harness.executeCommand("flotilla.editReviewComment", wordThread.comments[0]);
+      assert.equal(wordThread.collapsibleState, 1); // Expanded
+      await harness.executeCommand("flotilla.saveReviewComment", wordThread.comments[0]);
+      assert.equal(wordThread.collapsibleState, 0); // Collapsed
 
       // Add a gutter review comment on line 2 and send both in one batch.
       const gutterThread = makeThread(uri, new MockRange(2, 0, 2, 12));
@@ -1780,6 +1791,7 @@ describe("D3–D6: extension integration with mock vscode", () => {
         text: "check constant",
         thread: gutterThread,
       });
+      assert.equal(gutterThread.collapsibleState, 0); // Collapsed
 
       await harness.executeCommand("flotilla.sendReviewComments");
       assert.equal(wordThread.disposed, true);
@@ -1877,7 +1889,7 @@ describe("D3–D6: extension integration with mock vscode", () => {
       assert.equal(controller.threads.length, 3);
       for (const thread of controller.threads) {
         assert.equal(thread.canReply, false);
-        assert.equal(thread.collapsibleState, 1);
+        assert.equal(thread.collapsibleState, 0);
       }
 
       await harness.executeCommand("flotilla.sendReviewComments");
@@ -8938,6 +8950,59 @@ describe("D8: neutral VS Code extension defaults and GitLab prompts", () => {
       else process.env.GITLAB_TOKEN = prevToken;
       if (prevEnv === undefined) delete process.env.FLOTILLA_GITLAB_ENV;
       else process.env.FLOTILLA_GITLAB_ENV = prevEnv;
+      await backend.close();
+    }
+  });
+});
+
+describe("Collapsed review threads", () => {
+  it("restores saved draft threads and mounts submitted threads collapsed so they do not cover following lines", async () => {
+    const backend = await startBackend({
+      alpha: makeSession({ dir: "/w/app" }),
+    });
+    try {
+      const harness = createMockHarness(backend.homeDir);
+      harness.setWorkspaceFolders(["/w/app"]);
+      await activateExtension(harness);
+      await waitFor(() => harness.statusBarItems[0]?.text === "$(check) alpha · idle");
+
+      const draftController = harness.commentControllers[0];
+      const submittedController = harness.commentControllers[1];
+      const uri = MockUri.file("/w/app/README.md");
+      const doc = makeDocument(uri, "markdown", ["# Title", "", "Line 3", "", "Line 5"]);
+      harness.documents.set(uri.toString(), doc);
+
+      // Add a draft comment -> collapses immediately after saving.
+      const t1 = makeThread(uri, new MockRange(2, 0, 2, 6));
+      await harness.executeCommand("flotilla.addReviewComment", {
+        text: "note on line 3",
+        thread: t1,
+      });
+      assert.equal(t1.collapsibleState, 0);
+
+      // Hide and show comments -> re-mounted draft thread starts collapsed.
+      await harness.executeCommand("flotilla.toggleReviewComments");
+      await harness.executeCommand("flotilla.toggleReviewComments");
+      const remounted = draftController.threads.filter((t) => !t.disposed);
+      assert.equal(remounted.length, 1);
+      assert.equal(remounted[0].collapsibleState, 0);
+
+      // Editing via Manage Review Comments collapses an expanded thread on save.
+      remounted[0].collapsibleState = 1;
+      harness.quickPickQueue.push(
+        (items) => items[0],
+        (items) => items.find((i) => (i as { label?: string }).label === "Edit"),
+      );
+      harness.inputBoxQueue.push(() => "updated note on line 3");
+      await harness.executeCommand("flotilla.manageReviewComments");
+      assert.equal(remounted[0].collapsibleState, 0);
+
+      // Send review comments -> mounted submitted thread starts collapsed.
+      await harness.executeCommand("flotilla.sendReviewComments");
+      const submitted = submittedController.threads.filter((t) => !t.disposed);
+      assert.equal(submitted.length, 1);
+      assert.equal(submitted[0].collapsibleState, 0);
+    } finally {
       await backend.close();
     }
   });

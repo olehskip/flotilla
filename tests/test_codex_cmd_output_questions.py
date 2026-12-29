@@ -1793,16 +1793,17 @@ def test_d11_telegram_single_choice_allow_other_free_text_and_secret(tg, monkeyp
     saved_card(tg, mid1)
 
     before_inv = len(tg.telegram.sent(CHAT))
-    tg.telegram.message(CHAT, "invalid-opt", reply_to=mid1)
+    inv_upd = tg.telegram.message(CHAT, "invalid-opt", reply_to=mid1)
     assert wait_sent(tg.telegram, lambda t: "Invalid choice. Valid options:" in t and "Staging" in t, after=before_inv)
     assert client_replies(tg, "tg-q1") == []
+    assert deletes_for(tg.telegram, inv_upd["message"]["message_id"]) == []
 
     upd1 = tg.telegram.press(CHAT, mid1, dict(btns1)["Staging"])
     assert wait_for(lambda: _cb_answered(tg.telegram, upd1), TG_WAIT, 0.03)
     [rep1] = wait_for(lambda: client_replies(tg, "tg-q1"), TG_WAIT, 0.03)
     assert rep1 == {"id": "tg-q1", "result": {"answers": {"env": {"answers": ["Staging"]}}}}
-    assert wait_for(lambda: edited_to(tg.telegram, mid1), TG_WAIT, 0.03)
-    assert edited_to(tg.telegram, mid1)[-1].endswith("\n\nAnswered: Staging")
+    wait_deleted(tg.telegram, mid1)
+    assert edited_to(tg.telegram, mid1) == []
 
     # 2. allowOther=True -> includes Other button, pressing Other sends force_reply and routes reply to Codex
     before_s = len(tg.telegram.sent(CHAT))
@@ -1838,10 +1839,13 @@ def test_d11_telegram_single_choice_allow_other_free_text_and_secret(tg, monkeyp
     )
     prompt_mid = delivered_id(tg.telegram, lambda t: t.startswith("Your answer to: "), after=before_other_d)
     saved_card(tg, prompt_mid)
-    tg.telegram.message(CHAT, "release/v3", reply_to=prompt_mid)
+    u2_upd = tg.telegram.message(CHAT, "release/v3", reply_to=prompt_mid)
     [rep2] = wait_for(lambda: client_replies(tg, "tg-q2"), TG_WAIT, 0.03)
     assert rep2 == {"id": "tg-q2", "result": {"answers": {"branch": {"answers": ["release/v3"]}}}}
-    assert wait_for(lambda: any(t.endswith("\n\nAnswered: release/v3") for t in edited_to(tg.telegram, mid2)), TG_WAIT, 0.03)
+    wait_deleted(tg.telegram, mid2)
+    wait_deleted(tg.telegram, prompt_mid)
+    wait_deleted(tg.telegram, u2_upd["message"]["message_id"])
+    assert edited_to(tg.telegram, mid2) == edited_to(tg.telegram, prompt_mid) == []
 
     # 3. Empty options -> NO inline buttons (no Allow/Deny synthesized!), reply hint present, free-text reply works
     before_s = len(tg.telegram.sent(CHAT))
@@ -1856,12 +1860,14 @@ def test_d11_telegram_single_choice_allow_other_free_text_and_secret(tg, monkeyp
     mid3 = delivered_id(tg.telegram, lambda t: "Commit summary?" in t, after=before_d)
     saved_card(tg, mid3)
 
-    tg.telegram.message(CHAT, "Add streaming output", reply_to=mid3)
+    u3_upd = tg.telegram.message(CHAT, "Add streaming output", reply_to=mid3)
     [rep3] = wait_for(lambda: client_replies(tg, "tg-q3"), TG_WAIT, 0.03)
     assert rep3 == {"id": "tg-q3", "result": {"answers": {"note": {"answers": ["Add streaming output"]}}}}
-    assert wait_for(lambda: any(t.endswith("\n\nAnswered: Add streaming output") for t in edited_to(tg.telegram, mid3)), TG_WAIT, 0.03)
+    wait_deleted(tg.telegram, mid3)
+    wait_deleted(tg.telegram, u3_upd["message"]["message_id"])
+    assert edited_to(tg.telegram, mid3) == []
 
-    # 4. isSecret=True -> Codex gets plaintext, Telegram edit shows "\n\nAnswered" without secret, flotilla.db has no secret
+    # 4. isSecret=True -> Codex gets plaintext, card + user reply deleted, zero secret in outbound Telegram or flotilla.db
     before_s = len(tg.telegram.sent(CHAT))
     before_d = len(tg.telegram.delivered)
     _request_input(
@@ -1874,12 +1880,13 @@ def test_d11_telegram_single_choice_allow_other_free_text_and_secret(tg, monkeyp
     mid4 = delivered_id(tg.telegram, lambda t: "Deploy token?" in t, after=before_d)
     saved_card(tg, mid4)
 
-    tg.telegram.message(CHAT, "s3cr3t-deploy-key", reply_to=mid4)
+    u4_upd = tg.telegram.message(CHAT, "s3cr3t-deploy-key", reply_to=mid4)
     [rep4] = wait_for(lambda: client_replies(tg, "tg-q4"), TG_WAIT, 0.03)
     assert rep4 == {"id": "tg-q4", "result": {"answers": {"tok": {"answers": ["s3cr3t-deploy-key"]}}}}
-    assert wait_for(lambda: edited_to(tg.telegram, mid4), TG_WAIT, 0.03)
-    assert edited_to(tg.telegram, mid4)[-1].endswith("\n\nAnswered"), edited_to(tg.telegram, mid4)
-    assert "s3cr3t-deploy-key" not in edited_to(tg.telegram, mid4)[-1]
+    wait_deleted(tg.telegram, mid4)
+    wait_deleted(tg.telegram, u4_upd["message"]["message_id"])
+    assert edited_to(tg.telegram, mid4) == []
+    assert "s3cr3t-deploy-key" not in json.dumps(tg.telegram.non_polling())
     assert "s3cr3t-deploy-key" not in tg.export()
 
 
@@ -1901,7 +1908,7 @@ def test_d11_telegram_multi_question_list_cleanup_secret_fallback_and_id_separat
     before_d = len(tg.telegram.delivered)
     ask_qid = client.call("ask_user", question="Legacy ask_user q1?", options=["Yes", "No"])["id"]
     assert ask_qid == "q1"
-    [c_ask] = wait_sent(tg.telegram, lambda t: "Legacy ask_user q1?" in t, after=before_s)
+    [_] = wait_sent(tg.telegram, lambda t: "Legacy ask_user q1?" in t, after=before_s)
     mid_ask = delivered_id(tg.telegram, lambda t: "Legacy ask_user q1?" in t, after=before_d)
     saved_card(tg, mid_ask)
 
@@ -1928,11 +1935,12 @@ def test_d11_telegram_multi_question_list_cleanup_secret_fallback_and_id_separat
     mid_multi = delivered_id(tg.telegram, lambda t: "Multi Env?" in t, after=before_d)
     saved_card(tg, mid_multi)
 
-    # Replying with text to multi-question card gets board-link hint and does not answer Codex
+    # Replying with text to multi-question card gets board-link hint, does not answer Codex, and does not delete user reply
     before_hint = len(tg.telegram.sent(CHAT))
-    tg.telegram.message(CHAT, "Staging", reply_to=mid_multi)
+    multi_upd = tg.telegram.message(CHAT, "Staging", reply_to=mid_multi)
     assert wait_sent(tg.telegram, lambda t: board_link(tg, name) in t, after=before_hint)
     assert client_replies(tg, "tg-multi") == []
+    assert deletes_for(tg.telegram, multi_upd["message"]["message_id"]) == []
 
     # /questions lists both ask_user and kind="question" driver prompt
     q_list = ask_bot(tg, "/questions")
@@ -1943,17 +1951,14 @@ def test_d11_telegram_multi_question_list_cleanup_secret_fallback_and_id_separat
         rm = call["params"].get("reply_markup")
         return json.loads(rm) if isinstance(rm, str) else rm
 
-    # Answering ask_user "q1" edits ONLY mid_ask in place with empty keyboard; Codex "q1" remains open
+    # Answering ask_user "q1" deletes ONLY mid_ask; Codex "q1" remains open (D5, D16)
     assert tg.post_json("/api/user-questions/q1/answer", {"answer": "Yes"})[0] == 200
-    expected_ask = c_ask["params"]["text"] + "\n\nAnswered on board: Yes"
-    assert wait_for(lambda: expected_ask in edited_to(tg.telegram, mid_ask), TG_WAIT, 0.05), edited_to(tg.telegram, mid_ask)
-    ask_edits = [c for c in tg.telegram.of("editMessageText") if int(c["params"].get("message_id", -1)) == mid_ask]
-    assert _reply_markup(ask_edits[-1]) == {"inline_keyboard": []}
+    wait_deleted(tg.telegram, mid_ask)
+    assert edited_to(tg.telegram, mid_ask) == []
     tg_quiet()
-    assert deletes_for(tg.telegram, mid_ask) == []
     assert deletes_for(tg.telegram, mid_multi) == edited_to(tg.telegram, mid_multi) == []
 
-    # 3. Secret question answered on board -> edit in place renders "\n\nAnswered on board" (never "Cancelled" or secret value)
+    # 3. Secret question answered on board with delete refused -> fallback edit renders "\n\nAnswered on board" (D13)
     before_s = len(tg.telegram.sent(CHAT))
     before_d = len(tg.telegram.delivered)
     _request_input(
@@ -1970,6 +1975,7 @@ def test_d11_telegram_multi_question_list_cleanup_secret_fallback_and_id_separat
     )
     assert mid_sec is not None
     saved_card(tg, mid_sec)
+    tg.telegram.delete_failures.add(mid_sec)
 
     assert post(tg, f"/api/sessions/{name}/questions/q_sec_fb/answer", {"answers": {"Secret fallback?": "hidden-val"}})[0] == 200
     assert wait_for(lambda: edited_to(tg.telegram, mid_sec), TG_WAIT, 0.05)
@@ -1978,22 +1984,16 @@ def test_d11_telegram_multi_question_list_cleanup_secret_fallback_and_id_separat
     assert "Cancelled" not in edit_sec and "hidden-val" not in edit_sec
     sec_edits = [c for c in tg.telegram.of("editMessageText") if int(c["params"].get("message_id", -1)) == mid_sec]
     assert _reply_markup(sec_edits[-1]) == {"inline_keyboard": []}
-    assert deletes_for(tg.telegram, mid_sec) == []
+    assert deletes_for(tg.telegram, mid_sec) == [{"chat_id": CHAT, "message_id": mid_sec}]
 
-    # 4. Mute Telegram, then answer multi-question on board -> still edits mid_multi in place with empty keyboard
+    # 4. Mute Telegram, then answer multi-question on board -> still deletes mid_multi (D7, D15)
     tg.telegram.message(CHAT, "/mute 1h")
     assert wait_for(lambda: tg.get_json("/api/telegram").get("muted_until"), TG_WAIT, 0.05)
     assert (
         post(tg, f"/api/sessions/{name}/questions/q1/answer", {"answers": {"Multi Env?": "Staging", "Multi Region?": "us-east"}})[0] == 200
     )
-    assert wait_for(
-        lambda: any(t.startswith(c_multi["params"]["text"] + "\n\nAnswered on board") for t in edited_to(tg.telegram, mid_multi)),
-        TG_WAIT,
-        0.05,
-    ), edited_to(tg.telegram, mid_multi)
-    multi_edits = [c for c in tg.telegram.of("editMessageText") if int(c["params"].get("message_id", -1)) == mid_multi]
-    assert _reply_markup(multi_edits[-1]) == {"inline_keyboard": []}
-    assert deletes_for(tg.telegram, mid_multi) == []
+    wait_deleted(tg.telegram, mid_multi)
+    assert edited_to(tg.telegram, mid_multi) == []
 
 
 # ---- D5 & D12: Frontend LiveBubble, QuestionForm, ChatTab, notify/model, Toasts, NotifyDrawer

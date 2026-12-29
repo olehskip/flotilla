@@ -1,6 +1,7 @@
 import type { UserAlert } from './model';
 
 export type UserAlertKind = keyof typeof registry;
+export type NeedsMeAlertCategory = 'questions' | 'agent_alerts' | 'alerts';
 type Data = UserAlert['data'];
 type AlertSpec = {
   title: string;
@@ -16,12 +17,22 @@ type AlertSpec = {
   plain?: boolean;
   status?: 'none' | 'resolved';
   approval?: 'start' | 'control' | 'pair';
+  needsMe?: NeedsMeAlertCategory;
+  needsAction?: (alert: UserAlert) => boolean;
 };
 
 const warning = () => false;
 const host = ({ session, data }: UserAlert) => session ?? data.host ?? 'local host';
 const critical = (data: Data) => data.level === 'critical';
-const manager = { inline: 'manager', telegram: false } as const;
+const managerNeedsAction = (a: UserAlert) =>
+  !a.resolved &&
+  (!a.data.status || a.data.status === 'pending_approval' || a.data.status === 'starting');
+const manager = {
+  inline: 'manager',
+  telegram: false,
+  needsMe: 'questions',
+  needsAction: managerNeedsAction,
+} as const;
 const from = (subject: string) => (name: string) => `${subject} from ${name}`;
 const navigate = { error: warning, navigateOnly: true };
 /** Registry order is the order of the device and Telegram switches. */
@@ -29,8 +40,15 @@ const registry = {
   question: {
     title: 'QUESTION',
     badge: (d) => (d.kind === 'permission' ? 'PERMISSION' : 'QUESTION'),
+    needsMe: 'questions',
+    needsAction: (a) => !a.resolved && !a.data.dismissed_ts,
   },
-  secret_request: { heading: from('Secret request'), title: 'SECRET' },
+  secret_request: {
+    heading: from('Secret request'),
+    title: 'SECRET',
+    needsMe: 'questions',
+    needsAction: (a) => !a.resolved && (a.data.state == null || a.data.state === 'pending'),
+  },
   long_tool: { title: 'LONG TOOL', since: (d) => d.since, ...navigate },
   usage: {
     title: 'USAGE',
@@ -53,7 +71,12 @@ const registry = {
     status: 'resolved',
     error: (d) => d.state === 'failed',
   },
-  agent_alert: { heading: from('Alert'), title: 'ALERT', status: 'none' },
+  agent_alert: {
+    heading: from('Alert'),
+    title: 'ALERT',
+    status: 'none',
+    needsMe: 'agent_alerts',
+  },
   resource: {
     heading: (_, host) => `Resource pressure on ${host}`,
     title: 'RESOURCE',
@@ -79,6 +102,7 @@ const registry = {
     heading: () => 'Provider incident',
     title: 'PROVIDER INCIDENT',
     source: (a) => a.session ?? a.data.scope ?? 'flotilla',
+    needsAction: (a) => !a.seen || (!a.resolved && a.data.status === 'held'),
   },
   session_start: {
     title: 'SESSION START',
@@ -99,13 +123,27 @@ export const USER_ALERT_KINDS = Object.keys(registry) as UserAlertKind[];
 export const defaultAlerts = Object.fromEntries(
   USER_ALERT_KINDS.map((kind) => [kind, true]),
 ) as Record<UserAlertKind, boolean>;
-export const alertSpec = (a: UserAlert): AlertSpec => registry[a.kind];
+export const alertSpec = (a: UserAlert): AlertSpec =>
+  Object.hasOwn(registry, a.kind)
+    ? registry[a.kind]
+    : { title: String(a.kind).replace(/_/g, ' ').toUpperCase() };
 export const isManagerApproval = (a: UserAlert) => alertSpec(a).inline === 'manager';
 export const alertTitle = (a: UserAlert, drawer = false) =>
   alertSpec(a).badge?.(a.data, drawer) ?? alertSpec(a).title;
 export const alertColor = (a: UserAlert) =>
   alertSpec(a).error?.(a.data) === false ? 'warning' : 'error';
 export const alertSource = (a: UserAlert) => alertSpec(a).source?.(a) ?? a.session ?? 'flotilla';
+
+/** Return the Needs me category declared for this alert kind in the registry. */
+export function alertNeedsMeCategory(alert: UserAlert): NeedsMeAlertCategory {
+  return alertSpec(alert).needsMe ?? 'alerts';
+}
+
+/** Return whether this alert currently needs the user's attention. */
+export function alertNeedsMe(alert: UserAlert): boolean {
+  const spec = alertSpec(alert);
+  return spec.needsAction ? spec.needsAction(alert) : !alert.seen;
+}
 export const ALERT_TITLES = Object.fromEntries(
   USER_ALERT_KINDS.map((k) => [k, registry[k].title]),
 ) as {

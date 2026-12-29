@@ -1524,28 +1524,35 @@ def test_d13_telegram_notification_only_reply_ignored_and_mute(tg):
     assert not params.get("reply_markup"), params
     assert REPLY_HINT not in params["text"]
 
-    # Verify telegram.json has no entry in questions for this message
+    # Verify telegram.json tracks the card in secret_cards (D10) and NEVER in questions
     tg_state = json.loads((tg.state / "telegram.json").read_text())
     sent_mid = next(mid for p, mid in tg.telegram.delivered if "Staging DB Password" in p.get("text", ""))
     assert str(sent_mid) not in (tg_state.get("questions") or {}), tg_state
+    secret_entry = (tg_state.get("secret_cards") or {}).get(rid)
+    assert secret_entry is not None, tg_state
+    assert secret_entry["message_id"] == sent_mid
+    assert secret_entry["text"] == params["text"]
+    assert secret_entry.get("alert_id")
 
-    # User replies on Telegram with a secret value -> must be completely ignored
+    # User replies on Telegram with a secret value -> must be completely ignored (D10, D11)
     tg_secret = "my-top-secret-password"
     before_reply_sends = len(tg.telegram.calls)
     upd = tg.telegram.message(CHAT, tg_secret, reply_to=sent_mid)
     processed(tg.telegram, upd)
     tg_quiet()
 
-    # Secret remains pending, no send queued, no file created, no echo in Telegram or DB
+    # Secret remains pending, no send queued, no file created, no echo or delete in Telegram or DB
     [sr_row] = tg.get_json("/api/secret-requests")
     assert sr_row["id"] == rid and sr_row["state"] == "pending", sr_row
     assert [e for e in events_of(tg, "user_send") if e.get("to") == stable_id(tg, name)] == []
     secrets_dir = tg.state / "secrets"
     assert not secrets_dir.exists() or list(secrets_dir.rglob("*")) == []
     bot_outbound = [
-        c for c in tg.telegram.calls[before_reply_sends:] if c["method"] in ("sendMessage", "editMessageText")
+        c
+        for c in tg.telegram.calls[before_reply_sends:]
+        if c["method"] in ("sendMessage", "editMessageText", "deleteMessage")
     ]
-    assert tg_secret not in json.dumps(bot_outbound)
+    assert bot_outbound == [], bot_outbound
     assert tg_secret not in tg.export()
 
     # Muting kinds.secret_request suppresses Telegram notifications

@@ -16,7 +16,7 @@ from flotilla.coordination.messages import USAGE_WINDOW_SECONDS, epoch
 from flotilla.infra.timing import format_duration, seconds
 from flotilla.lifecycle.chat import one_line
 from flotilla.lifecycle.doing import AGENT_TOOLS
-from flotilla.log import driver_of, format_ts, provider_limit
+from flotilla.log import _optional, driver_of, format_ts, provider_limit
 from flotilla.sdk import epoch_ts, has_legacy_transcript, is_sdk
 from flotilla.telemetry.alarm_base import AlertLifecycle, seen_events
 
@@ -587,7 +587,7 @@ def alert_view(server: "Server", alert: dict) -> dict:
         return view
     question = server.log.board["questions"].get(data.get("question_id"))
     if question is not None and question["dismissed_ts"] is not None:
-        data["dismissed_ts"] = question["dismissed_ts"]
+        data.update(_optional(question, "dismissed_ts dismissed_by dismiss_reason"))
     if spec and spec.enrich:
         spec.enrich(server, data)
     if data.get("source") != FLOTILLA_SOURCE:

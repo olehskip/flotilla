@@ -6,6 +6,7 @@ import { chromiumExecutable, loadPlaywright } from './phone-shake.mjs';
 const sections = [
   'Sessions',
   'Overview',
+  'Needs me',
   'Resources',
   'Worktrees',
   'Harness',
@@ -21,7 +22,7 @@ const members = {
 
 function names(snapshot, role) {
   return [...snapshot.matchAll(new RegExp(`- ${role} "([^"]+)"`, 'g'))].map(([, name]) =>
-    name.replace(/^Resources \d+$/, 'Resources'),
+    name.replace(/^(Needs me|Resources) \d+$/, '$1'),
   );
 }
 

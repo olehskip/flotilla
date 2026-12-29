@@ -586,8 +586,7 @@ export function SessionSettingsDialog({
     ),
     delegate: (
       <Text type="secondary">
-        Lets this runner session start and continue Claude, Antigravity, and Codex delegates via the{' '}
-        <code>delegate</code> tool.
+        Lets this runner session start and continue subagents via the <code>delegate</code> tool.
       </Text>
     ),
     message_alert: hint(

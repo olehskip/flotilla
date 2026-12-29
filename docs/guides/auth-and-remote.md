@@ -126,7 +126,7 @@ Telegram stays disabled until both `FLOTILLA_TELEGRAM_TOKEN` and a negative supe
 
 4. Restart `flotilla serve`, post one message in the supergroup, and approve your sender in the web board bell's **Telegram** tab.
 
-Once linked, the bot automatically creates and maintains three topics: **Questions** (`ask_user`, structured driver questions, secret link notices), **Approvals** (driver permission prompts, Guardrails `Ask`, manager action approvals), and **Alerts** (tracked runs, OOM kills, usage limits, overdue notices). Inline button states stay synchronized when answered from either the web board or Telegram.
+Once linked, the bot automatically creates and maintains four topics on demand: **Questions** (`ask_user`, Claude SDK `AskUserQuestion`, structured driver questions, and secret link notices), **Approvals** (driver permission prompts, Guardrails `Ask`, and manager action approvals), **Agent alerts** (explicit `alert_user` notifications from sessions), and **Alerts** (Flotilla monitoring alerts such as tracked runs, OOM kills, usage limits, session errors, resource pressure, and unread message notices). When any input-requiring card is answered, decided, dismissed, cancelled, or fulfilled from either the web board or Telegram, the bot deletes the card, any ForceReply `Other` prompt, and (best-effort) your accepted Telegram reply message; if Telegram refuses deletion or retries are exhausted, the bot falls back to editing the card in place with its final outcome and clearing its buttons.
 
 ## Open a remote folder from the board
 

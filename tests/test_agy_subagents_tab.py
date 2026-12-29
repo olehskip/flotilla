@@ -2358,6 +2358,74 @@ console.log(JSON.stringify({
         assert got["plainResults"][kind] == {"buttons": [], "hasText": True}, (kind, got["plainResults"])
 
 
+@needs_node
+def test_d8_doing_panel_background_command_truncates_multiline_heredoc():
+    """Multiline/long background shell commands render in a single <pre> preview with Show more/less."""
+    script = (
+        f"const DOING_PANEL = {json.dumps(str(DOING_PANEL_TSX))};\n"
+        + _DOING_SSR_HARNESS
+        + r"""
+const { DoingBody } = loadDoingPanel(DOING_PANEL, "\nexports.DoingBody = DoingBody;\n");
+const started_at = "2026-12-15T22:00:00.000Z";
+const longCmd = [
+  "cd /repo &&",
+  "uv run python - <<'PY'",
+  "import json",
+  "import sys",
+  "print('hidden line')",
+  "PY",
+].join("\n");
+
+let buttons = [];
+const createElement = fakeReact.createElement;
+fakeReact.createElement = (type, props, ...children) => {
+  const el = createElement(type, props, ...children);
+  if (type === "button") buttons.push(el.props);
+  return el;
+};
+
+const doing = {
+  activity: null,
+  tasks: [],
+  subagents: [],
+  watches: [],
+  background_tasks: [{ id: "bg-1", kind: "shell", command: longCmd, waits_for: null, started_at }],
+};
+
+resetHooks();
+buttons = [];
+const collapsedHtml = renderTree(fakeReact.createElement(DoingBody, { name: "agy-1", doing }));
+const showMoreBtn = buttons.find(b => flatText(b.children) === "Show more");
+if (!showMoreBtn) throw new Error("expected Show more button");
+showMoreBtn.onClick();
+
+// Re-render without resetting hook state to verify expanded view
+buttons = [];
+hookState.idx = 0;
+const expandedHtml = renderTree(fakeReact.createElement(DoingBody, { name: "agy-1", doing }));
+const showLessBtn = buttons.find(b => flatText(b.children) === "Show less");
+
+console.log(JSON.stringify({
+  collapsedHasPre: collapsedHtml.includes('<pre className="flotilla-doing-cmd">'),
+  collapsedHasHead: collapsedHtml.includes("cd /repo") && collapsedHtml.includes("uv run python"),
+  collapsedHidesBody: !collapsedHtml.includes("hidden line"),
+  expandedHasBody: expandedHtml.includes("hidden line"),
+  hasShowLess: Boolean(showLessBtn),
+}));
+"""
+    )
+    proc = run_node_eval(script, FRONTEND)
+    assert proc.returncode == 0, f"node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    got = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert got == {
+        "collapsedHasPre": True,
+        "collapsedHasHead": True,
+        "collapsedHidesBody": True,
+        "expandedHasBody": True,
+        "hasShowLess": True,
+    }, got
+
+
 # D9: Performance & stat-based caching over many subagents
 
 

@@ -449,15 +449,15 @@ def test_d13_nothing_resolves_an_agent_alert(mc):
 
 @needs_screen
 def test_d15_one_send_with_the_exact_text(tg):
-    """Supergroup D11. D15: D2's call makes one sendMessage to CHAT with text "[agent_alert] w1\\n<text>\\n<link>", and no
-    reply_markup or disable_notification."""
+    """D2, Supergroup D11, alert-user D15: alert_user makes one sendMessage to CHAT in the Agent alerts topic (505)
+    with text "[agent_alert] w1\\n<text>\\n<link>", and no reply_markup or disable_notification."""
     start_tg(tg)
     link(tg)
     _, _, client = mcp_session(tg, "w1")
     client.call(TOOL, text=TEXT)
     [msg] = wait_sent(tg.telegram, lambda t: TEXT in t)
     assert msg["params"]["chat_id"] in (CHAT, str(CHAT)), msg["params"]
-    assert msg["params"]["message_thread_id"] == 303
+    assert msg["params"]["message_thread_id"] == 505
     assert msg["params"]["text"] == f"[agent_alert] w1\n{TEXT}\n{board_link(tg, 'w1')}", msg["params"]
     assert "reply_markup" not in msg["params"] and "disable_notification" not in msg["params"], msg["params"]
 

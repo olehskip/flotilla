@@ -614,7 +614,13 @@ def active(board: dict, path: str) -> bool:
 async def _config_absent(repo: str, pattern: str) -> bool:
     """Require Git to confirm no matching config, including included files."""
     code, _ = await git(
-        repo, "config", "--includes", "--get-regexp", pattern, timeout=1
+        repo,
+        "config",
+        "--includes",
+        "--get-regexp",
+        pattern,
+        timeout=1,
+        isolated=True,
     )
     return code == 1
 
@@ -633,7 +639,12 @@ async def safe_status_config(path: str) -> bool:
                 ):
                     return False
                 code, staged = await git(
-                    str(checkout), "ls-files", "--stage", "-z", timeout=1
+                    str(checkout),
+                    "ls-files",
+                    "--stage",
+                    "-z",
+                    timeout=1,
+                    isolated=True,
                 )
                 if code:
                     return False
@@ -671,6 +682,7 @@ async def dirty_count(path: str) -> int | None:
         "-z",
         "--untracked-files=all",
         "--ignore-submodules=none",
+        isolated=True,
     )
     if code:
         return None
@@ -863,7 +875,7 @@ async def _remove_reserved(
             if not force and Path(path).exists() and not await safe_status_config(path):
                 raise WorktreeError("worktree status is unavailable")
             flags = ("--force",) if force or not Path(path).exists() else ()
-            await _checked(repo, ("worktree", "remove", *flags, path))
+            await _checked(repo, ("worktree", "remove", *flags, path), isolated=True)
         except (WorktreeError, asyncio.CancelledError) as error:
             relock, detail = await git(
                 repo, "worktree", "lock", "--reason", entry["lock"], path

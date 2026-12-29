@@ -140,6 +140,46 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/bugs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Bugs
+     * @description Return reports newest first, including reports from forgotten sessions.
+     */
+    get: operations['list_bugs_api_bugs_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/bugs/{bug_id}/resolve': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Resolve Bug
+     * @description Resolve the report and its alert once, preserving the original note on retry.
+     */
+    post: operations['resolve_bug_api_bugs__bug_id__resolve_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/messages': {
     parameters: {
       query?: never;
@@ -2139,6 +2179,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/sessions/{name}/manager-forget-sessions-settings': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Post Manager Forget Sessions Settings */
+    post: operations['post_manager_forget_sessions_settings_api_sessions__name__manager_forget_sessions_settings_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/sessions/{name}/message-alert-settings': {
     parameters: {
       query?: never;
@@ -2953,6 +3010,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/sessions/{name}/git/diff': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Session Diff
+     * @description Return a bounded patch for the current session checkout.
+     */
+    get: operations['get_session_diff_api_sessions__name__git_diff_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3006,6 +3083,14 @@ export interface components {
        * @enum {string}
        */
       decision: 'allow' | 'deny';
+    };
+    /**
+     * Resolution
+     * @description Accept an optional resolution note.
+     */
+    Resolution: {
+      /** Note */
+      note?: string | null;
     };
     /**
      * StarredHiddenRequest
@@ -3241,6 +3326,76 @@ export interface operations {
       cookie?: never;
     };
     requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_bugs_api_bugs_get: {
+    parameters: {
+      query?: {
+        status?: 'open' | 'resolved' | 'all';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            [key: string]: unknown;
+          }[];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  resolve_bug_api_bugs__bug_id__resolve_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bug_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['Resolution'] | null;
+      };
+    };
     responses: {
       /** @description Successful Response */
       200: {
@@ -6624,6 +6779,39 @@ export interface operations {
       };
     };
   };
+  post_manager_forget_sessions_settings_api_sessions__name__manager_forget_sessions_settings_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        name: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   post_message_alert_settings_api_sessions__name__message_alert_settings_post: {
     parameters: {
       query?: never;
@@ -7901,6 +8089,42 @@ export interface operations {
           'application/json': {
             [key: string]: unknown;
           };
+        };
+      };
+    };
+  };
+  get_session_diff_api_sessions__name__git_diff_get: {
+    parameters: {
+      query?: {
+        scope?: 'working' | 'branch';
+        file?: string | null;
+      };
+      header?: never;
+      path: {
+        name: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
         };
       };
     };

@@ -173,22 +173,22 @@ def test_d3_a_commit_that_is_not_a_string_becomes_null(flotilla):
     assert got["page"] == {"build": "b1", "commit": None}
 
 
-def test_d4_since_and_until_give_the_commits_between_them(flotilla):
-    """D4: a one-commit linear range lists that commit and subject, even when serve runs at a merge."""
+def test_d4_since_and_until_give_the_commits_between_them(flotilla, tmp_path, monkeypatch):
+    """D4: a one-commit linear range lists that commit and subject, even on a shallow or single-commit checkout."""
+    repo = tmp_path / "r"
+    ids = make_repo(repo)
+    monkeypatch.setattr("flotilla.api.version.REPO", repo)
     head_id = head()
-    until_id = git(REPO, "rev-list", "--first-parent", "--no-merges", "-n", "1", head_id)
-    parent_id = git(REPO, "rev-parse", f"{until_id}~1")
-    subject = git(REPO, "log", "-1", "--format=%s", until_id)
     flotilla.start_server()
-    got = flotilla.get_json(f"/api/version?since={parent_id}&until={until_id}")
-    assert got["changes"] == {"changes": [{"commit": until_id, "subject": subject}], "more": 0, "history": "linear"}
+    got = flotilla.get_json(f"/api/version?since={ids['c2']}&until={ids['c3']}")
+    assert got["changes"] == {"changes": [{"commit": ids["c3"], "subject": "three"}], "more": 0, "history": "linear"}
     assert got["serve_commit"] == head_id
 
 
 def test_d5_bad_commit_ids_and_a_lone_since_or_until_are_422_with_detail(flotilla):
     """D5: ids that are not 7-40 lowercase hex, and a lone since or until, are 422 with the spec's detail."""
     head_id = head()
-    parent_id = git(REPO, "rev-parse", "HEAD~1")
+    parent_id = "0" * 40
     flotilla.start_server()
     bad = [
         ("since", "HEAD", "since is not a commit id: HEAD"),
@@ -215,7 +215,7 @@ def test_d5_bad_commit_ids_and_a_lone_since_or_until_are_422_with_detail(flotill
 def test_d5_a_lone_since_or_until_is_422_since_and_until_go_together(flotilla):
     """D5: only one of since and until given is 422 with the detail "since and until go together"."""
     head_id = head()
-    parent_id = git(REPO, "rev-parse", "HEAD~1")
+    parent_id = "0" * 40
     flotilla.start_server()
     for query in (f"since={parent_id}", f"until={head_id}"):
         status, _, body = flotilla.http(f"/api/version?{query}")

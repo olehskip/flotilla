@@ -522,21 +522,30 @@ def segment_item(calls: dict[str, dict], last: dict, before: int = 0) -> dict:
         used = sum(last["usage"].get(field) or 0 for field in INPUT_FIELDS)
     # Tokens summed per model before costing, as UsageCounter costs them, so the turns add up to its total.
     by_model: dict[str, list[int]] = {}
+    charges = []
+    total_tokens = 0
     for call in calls.values():
+        call_tokens = message_tokens(call["usage"])
+        total_tokens += sum(call_tokens)
+        if "rates" in call["usage"]:
+            tokens = dict(zip(TOKEN_FIELDS, call_tokens))
+            charges.append(cost(call["model"], tokens, call["usage"]["rates"]))
+            continue
         counts = by_model.setdefault(call["model"], [0] * len(TOKEN_FIELDS))
-        for i, count in enumerate(message_tokens(call["usage"])):
+        for i, count in enumerate(call_tokens):
             counts[i] += count
-    price = total_cost(
+    charges.extend(
         cost(model, dict(zip(TOKEN_FIELDS, counts)))
         for model, counts in by_model.items()
     )
+    price = total_cost(charges)
     return {
         "kind": "turn",
         "ts": last["ts"],
         "calls": None if usage_only else len(calls),
         "cost_usd": price,
         "context": used,
-        "tokens": sum(map(sum, by_model.values())),
+        "tokens": total_tokens,
         "context_added": context_end(used, last, usage_only) - before,
     }
 

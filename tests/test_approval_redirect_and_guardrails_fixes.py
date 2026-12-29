@@ -1461,9 +1461,10 @@ def test_d7_telegram_escalated_card_and_manager_reconcile(tmp_path, monkeypatch)
                 except asyncio.CancelledError:
                     pass
 
-                # 3. Manager resolves Allow/Deny/Custom -> reconcile_questions edits text and clears inline keyboard
+                # 3. Manager resolves Allow/Deny/Custom -> reconcile_questions queues deleteMessage (D6), and
+                #    on deleteMessage refusal falls back to editMessageText with Allowed/Denied/Answered by mgr (D13).
                 cases = [
-                    ("perm-tg-1", esc_alert_ev["id"], "Allow", "allow_once", "\n\nAllowed by mgr"),
+                    ("perm-tg-1", esc_alert_ev["id"], fake.delivered[0][1], "Allow", "allow_once", "\n\nAllowed by mgr"),
                 ]
                 # Add two more delivered permission cards to test Denied by mgr and Answered by mgr: Custom
                 for idx, (qid, label, dkind, expected_suffix) in enumerate(
@@ -1489,9 +1490,9 @@ def test_d7_telegram_escalated_card_and_manager_reconcile(tmp_path, monkeypatch)
                         await sender
                     except asyncio.CancelledError:
                         pass
-                    cases.append((qid, ax["id"], label, dkind, expected_suffix))
+                    cases.append((qid, ax["id"], fake.delivered[idx - 1][1], label, dkind, expected_suffix))
 
-                for qid, aid, ans_text, dkind, expected_suffix in cases:
+                for qid, aid, mid, ans_text, dkind, expected_suffix in cases:
                     telegram.queue.clear()
                     alerts.resolve_driver_question_alert(
                         server,
@@ -1505,10 +1506,32 @@ def test_d7_telegram_escalated_card_and_manager_reconcile(tmp_path, monkeypatch)
                         decision_kind=dkind,
                     )
                     telegram.reconcile_questions(alert_id=aid)
+                    deletes = [q for q in telegram.queue if q.get("method") == "deleteMessage"]
                     edits = [q for q in telegram.queue if q.get("method") == "editMessageText"]
-                    assert len(edits) == 1, (qid, list(telegram.queue))
-                    assert edits[0]["params"]["text"].endswith(expected_suffix), edits[0]["params"]["text"]
-                    assert edits[0]["params"]["reply_markup"] == {"inline_keyboard": []}
+                    assert len(deletes) == 1 and deletes[0]["params"] == {"chat_id": CHAT, "message_id": mid}, (
+                        qid,
+                        list(telegram.queue),
+                    )
+                    assert edits == [], (qid, list(telegram.queue))
+
+                    # Refuse deleteMessage to verify fallback edit carries exact manager provenance suffix (D13)
+                    fake.delete_failures.add(mid)
+                    sender = asyncio.create_task(telegram.send_queue())
+                    assert await _wait_until(
+                        lambda m=mid: any(
+                            c["params"].get("message_id") == m for c in fake.of("editMessageText")
+                        )
+                    )
+                    sender.cancel()
+                    try:
+                        await sender
+                    except asyncio.CancelledError:
+                        pass
+                    [edit] = [c for c in fake.of("editMessageText") if c["params"].get("message_id") == mid]
+                    assert edit["params"]["text"].endswith(expected_suffix), edit["params"]["text"]
+                    rm = edit["params"].get("reply_markup")
+                    rm = json.loads(rm) if isinstance(rm, str) else rm
+                    assert rm == {"inline_keyboard": []}, edit["params"]
 
         asyncio.run(scenario())
     finally:

@@ -240,10 +240,16 @@ def farm_without_docker(base) -> str:
     """A folder of symlinks to every system tool except docker, to use as PATH (as the docker shim tests do)."""
     d = Path(base) / "farm"
     d.mkdir()
+    seen: set[Path] = set()
     for src in ("/usr/bin", "/bin"):
+        resolved = Path(src).resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
         for name in os.listdir(src):
-            if name != "docker" and not (d / name).exists():
-                (d / name).symlink_to(Path(src) / name)
+            target = d / name
+            if name != "docker" and not os.path.lexists(target):
+                target.symlink_to(Path(src) / name)
     return str(d)
 
 

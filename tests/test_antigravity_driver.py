@@ -564,7 +564,7 @@ def test_d8_frontend_driver_constants_and_dialog_suggestions():
     """D8/M4: Register all drivers and keep the current Antigravity fallback options."""
     model_ts = (REPO / "frontend" / "src" / "entities" / "sessions" / "model.ts").read_text()
     dialog_tsx = (REPO / "frontend" / "src" / "entities" / "sessions" / "NewSessionsDialog.tsx").read_text()
-    assert "DRIVERS = ['claude', 'antigravity', 'codex']" in model_ts
+    assert "DRIVERS = ['claude', 'antigravity', 'codex', 'opencode']" in model_ts
     assert "only Claude is registered" not in dialog_tsx
     assert "gemini-4-argon" not in dialog_tsx
     assert "gemini-4-argon" not in model_ts

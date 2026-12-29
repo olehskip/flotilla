@@ -57,6 +57,7 @@ from test_telegram import (
     start_tg,
     tg,  # noqa: F401
     tg_quiet,
+    wait_deleted,
     wait_sent,
 )
 
@@ -1798,22 +1799,21 @@ def test_d12_telegram_card_format_button_tap_after_rename_and_post_closure(tg):
     reply = _read_reply(res_path, timeout=TG_WAIT)
     assert reply["result"]["outcome"] == {"outcome": "selected", "optionId": "allow"}
 
-    assert wait_for(lambda: edited_to(tg.telegram, mid), TG_WAIT, 0.03)
-    assert edited_to(tg.telegram, mid) == [_perm_tg_text(tg, name) + "\n\nAnswered: Allow"]
-    [edit] = [c for c in tg.telegram.of("editMessageText") if str(c["params"].get("message_id")) == str(mid)]
-    assert keyboard(edit) == []
-    assert deletes_for(tg.telegram, mid) == []
+    wait_deleted(tg.telegram, mid)
+    assert edited_to(tg.telegram, mid) == []
 
     # Post-closure button tap -> "Already answered"
     stale_tap = tg.telegram.press(CHAT, mid, dict(btns)["Deny"])
     cb_calls = wait_for(lambda: _cb_answered(tg.telegram, stale_tap), TG_WAIT, 0.03)
     assert cb_calls and "already answered" in (cb_calls[-1]["params"].get("text") or "").lower(), cb_calls
 
-    # Post-closure text reply -> "Already answered"
+    # Post-closure text reply -> "Already answered" (and user reply is NOT deleted, D11)
     before_post = len(tg.telegram.sent(CHAT))
-    tg.telegram.message(CHAT, "Deny", reply_to=mid)
+    post_upd = tg.telegram.message(CHAT, "Deny", reply_to=mid)
     post_msgs = wait_sent(tg.telegram, lambda t: "already answered" in t.lower(), after=before_post)
     assert post_msgs
+    tg_quiet()
+    assert deletes_for(tg.telegram, post_upd["message"]["message_id"]) == []
 
 
 @needs_screen
@@ -1844,17 +1844,19 @@ def test_d12_telegram_text_reply_validation_canonical_label_and_unreachable_runn
     saved_card(tg, mid)
 
     before_inv = len(tg.telegram.sent(CHAT))
-    tg.telegram.message(CHAT, "maybe", reply_to=mid)
+    inv_upd = tg.telegram.message(CHAT, "maybe", reply_to=mid)
     inv_replies = wait_sent(tg.telegram, lambda t: "Allow" in t and "Deny" in t, after=before_inv)
     assert inv_replies
     assert [c["params"]["message_thread_id"] for c in inv_replies] == [202]
     assert not res_path.exists(), "invalid reply must leave permission open"
+    assert deletes_for(tg.telegram, inv_upd["message"]["message_id"]) == []
 
-    tg.telegram.message(CHAT, "1", reply_to=mid)
+    ok_upd = tg.telegram.message(CHAT, "1", reply_to=mid)
     reply = _read_reply(res_path, timeout=TG_WAIT)
     assert reply["result"]["outcome"] == {"outcome": "selected", "optionId": "allow"}
-    assert wait_for(lambda: edited_to(tg.telegram, mid), TG_WAIT, 0.03)
-    assert edited_to(tg.telegram, mid)[-1].endswith("\n\nAnswered: Allow"), edited_to(tg.telegram, mid)
+    wait_deleted(tg.telegram, mid)
+    wait_deleted(tg.telegram, ok_upd["message"]["message_id"])
+    assert edited_to(tg.telegram, mid) == []
 
     # 2. Runner unreachable on text reply -> error reply
     before_s2 = len(tg.telegram.sent(CHAT))
@@ -1878,13 +1880,15 @@ def test_d12_telegram_text_reply_validation_canonical_label_and_unreachable_runn
     os.rename(sock, away)
     try:
         before_err = len(tg.telegram.sent(CHAT))
-        tg.telegram.message(CHAT, "Allow", reply_to=mid2)
+        err_upd = tg.telegram.message(CHAT, "Allow", reply_to=mid2)
         err_msgs = wait_sent(
             tg.telegram,
             lambda t: any(w in t.lower() for w in ("not reachable", "unreachable", "failed", "error", "could not")),
             after=before_err,
         )
         assert err_msgs, [c["params"].get("text") for c in tg.telegram.sent(CHAT)[before_err:]]
+        tg_quiet()
+        assert deletes_for(tg.telegram, err_upd["message"]["message_id"]) == []
     finally:
         os.rename(away, sock)
 
@@ -1911,17 +1915,17 @@ def test_d12_telegram_board_answer_cancel_cleanup_muted_questions_and_legacy(tg)
             "params": _spec_permission_params(acp_sid, tool_call_id="call_b1", title="echo b1", raw_input={"CommandLine": "echo b1"}),
         },
     )
-    [c_b1] = wait_sent(tg.telegram, lambda t: "echo b1" in t, after=before_s)
+    [_] = wait_sent(tg.telegram, lambda t: "echo b1" in t, after=before_s)
     mid_b1 = delivered_id(tg.telegram, lambda t: "echo b1" in t, after=before_d)
     saved_card(tg, mid_b1)
 
     set_kind(tg, "question", False)
     assert post(tg, f"/api/sessions/{name}/questions/call_b1/answer", {"answers": {"Allow run_command: echo b1?": "Allow"}})[0] == 200
-    expect_edit(tg.telegram, mid_b1, c_b1["params"]["text"] + "\n\nAnswered on board: Allow")
-    assert deletes_for(tg.telegram, mid_b1) == []
+    wait_deleted(tg.telegram, mid_b1)
+    assert edited_to(tg.telegram, mid_b1) == []
     set_kind(tg, "question", True)
 
-    # 2. Retry a failed board answer edit after restart below.
+    # 2. Retry a failed fallback edit (when deleteMessage is refused) after restart below (D13, D15).
     before_s = len(tg.telegram.sent(CHAT))
     before_d = len(tg.telegram.delivered)
     acp_op_async(
@@ -1937,6 +1941,7 @@ def test_d12_telegram_board_answer_cancel_cleanup_muted_questions_and_legacy(tg)
     [c_b2] = wait_sent(tg.telegram, lambda t: "echo b2" in t, after=before_s)
     mid_b2 = delivered_id(tg.telegram, lambda t: "echo b2" in t, after=before_d)
     saved_card(tg, mid_b2)
+    tg.telegram.delete_failures.add(mid_b2)
     tg.telegram.edit_failures.add(mid_b2)
     assert post(tg, f"/api/sessions/{name}/questions/call_b2/answer", {"answers": {"Allow run_command: echo b2?": "Allow"}})[0] == 200
     expected = c_b2["params"]["text"] + "\n\nAnswered on board: Allow"
@@ -1947,7 +1952,6 @@ def test_d12_telegram_board_answer_cancel_cleanup_muted_questions_and_legacy(tg)
     tg.telegram.edit_failures.clear()
     start_tg(tg)
     assert wait_for(lambda: edited_to(tg.telegram, mid_b2) == [*attempts, expected], 12, 0.2)
-    assert deletes_for(tg.telegram, mid_b2) == []
     edits = [c for c in tg.telegram.of("editMessageText") if c["params"]["message_id"] == mid_b2]
     assert markup_of(edits[-1]["params"]) == {"inline_keyboard": []}
 
@@ -2047,12 +2051,12 @@ def test_d12_telegram_board_answer_cancel_cleanup_muted_questions_and_legacy(tg)
     assert scr_msg["params"]["message_thread_id"] == 202
     assert "reply_markup" not in scr_msg["params"], scr_msg["params"]
 
-    # 6. Cancellation clears the keyboard even when muted. A stale tap reports cancellation.
+    # 6. Cancellation deletes the card even when muted (D6, D15). A stale tap reports cancellation.
     tg.telegram.message(CHAT, "/mute 1h")
     tg_quiet()
     assert post(tg, f"/api/sessions/{name}/interrupt")[0] == 200
-    expect_edit(tg.telegram, mid_b3, c_b3["params"]["text"] + "\n\nCancelled")
-    assert deletes_for(tg.telegram, mid_b3) == []
+    wait_deleted(tg.telegram, mid_b3)
+    assert edited_to(tg.telegram, mid_b3) == []
 
     cancel_tap = tg.telegram.press(CHAT, mid_b3, dict(buttons(c_b3))["Allow"])
     cb_calls = wait_for(lambda: _cb_answered(tg.telegram, cancel_tap), TG_WAIT, 0.03)
@@ -2108,7 +2112,7 @@ def test_d12_telegram_reconcile_id_space_separation_e2e(tg):
     before_d = len(tg.telegram.delivered)
     qid = client.call("ask_user", question="Separate IDs ask_user?", options=["Yes", "No"])["id"]
     assert qid == "q1"
-    [c_ask] = wait_sent(tg.telegram, lambda t: "Separate IDs ask_user?" in t, after=before_s)
+    [_] = wait_sent(tg.telegram, lambda t: "Separate IDs ask_user?" in t, after=before_s)
     mid_ask = delivered_id(tg.telegram, lambda t: "Separate IDs ask_user?" in t, after=before_d)
     saved_card(tg, mid_ask)
 
@@ -2127,24 +2131,24 @@ def test_d12_telegram_reconcile_id_space_separation_e2e(tg):
             ),
         },
     )
-    [c_perm] = wait_sent(tg.telegram, lambda t: "echo same_id" in t, after=before_s)
+    [_] = wait_sent(tg.telegram, lambda t: "echo same_id" in t, after=before_s)
     mid_perm = delivered_id(tg.telegram, lambda t: "echo same_id" in t, after=before_d)
     saved_card(tg, mid_perm)
 
-    # 3. Answering ask_user "q1" edits ONLY mid_ask; permission card mid_perm (id="q1") remains open
+    # 3. Answering ask_user "q1" deletes ONLY mid_ask; permission card mid_perm (id="q1") remains open (D5, D16)
     assert tg.post_json("/api/user-questions/q1/answer", {"answer": "Yes"})[0] == 200
-    expect_edit(tg.telegram, mid_ask, c_ask["params"]["text"] + "\n\nAnswered on board: Yes")
-    assert deletes_for(tg.telegram, mid_ask) == []
+    wait_deleted(tg.telegram, mid_ask)
+    assert edited_to(tg.telegram, mid_ask) == []
     tg_quiet()
     assert deletes_for(tg.telegram, mid_perm) == edited_to(tg.telegram, mid_perm) == []
     assert str(mid_perm) in json.loads((tg.state / "telegram.json").read_text())["questions"]
 
-    # 4. Answering driver permission "q1" edits mid_perm via alert_id reconciliation
+    # 4. Answering driver permission "q1" deletes mid_perm via alert_id reconciliation (D6, D16)
     assert post(
         tg, f"/api/sessions/{name}/questions/q1/answer", {"answers": {"Allow run_command: echo same_id?": "Allow"}}
     )[0] == 200
-    expect_edit(tg.telegram, mid_perm, c_perm["params"]["text"] + "\n\nAnswered on board: Allow")
-    assert deletes_for(tg.telegram, mid_perm) == []
+    wait_deleted(tg.telegram, mid_perm)
+    assert edited_to(tg.telegram, mid_perm) == []
 
 
 # ---- D13: Board UI — ChatTab, QuestionForm, NotifyDrawer, Toasts, WorkingLine
@@ -3006,7 +3010,7 @@ console.log(JSON.stringify({
 @needs_screen
 @pytest.mark.parametrize("existing", [{}, {"Questions": 101, "Alerts": 303}])
 def test_forum_topics_created_once_across_drivers_and_restart(tg, existing):
-    """D3, D9–D11, D17: Create only missing topics and reuse all three across sessions and restarts."""
+    """D2, D3, Supergroup D3, D9–D11, D17: Create only missing topics and reuse all four across sessions and restarts."""
     from telegram_fixtures import TOPICS
     from test_telegram import start_with_topics
 
@@ -3023,11 +3027,17 @@ def test_forum_topics_created_once_across_drivers_and_restart(tg, existing):
         before = len(fake.sent())
         client.call("ask_user", question=f"Choose branch {run}?")
         client.call("alert_user", text=f"Build ready {run}")
+        fake.message(9990 + run, f"intruder probe {run}", username=f"intruder{run}")
         acp_op_async(tg, acp_sid, {
             "op": "server_request", "id": f"permit-{run}", "method": "session/request_permission",
             "params": _spec_permission_params(acp_sid, tool_call_id=f"call_{run}"),
         })
-        for token, tid in [(f"Choose branch {run}?", 101), (f"Build ready {run}", 303), (SPEC_CMD, 202)]:
+        for token, tid in [
+            (f"Choose branch {run}?", 101),
+            (f"Build ready {run}", 505),
+            (f"intruder{run}", 303),
+            (SPEC_CMD, 202),
+        ]:
             [call] = wait_sent(fake, lambda t: token in t, after=before)
             assert (call["params"]["chat_id"], call["params"]["message_thread_id"]) == (CHAT, tid)
         assert sorted((c["params"]["chat_id"], c["params"]["name"]) for c in fake.of("createForumTopic")) == [

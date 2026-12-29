@@ -58,6 +58,8 @@ class FakeDeployEnv:
         # Bare origin remote + local repo on main
         subprocess.run(["git", "init", "--bare", "-b", "main", str(self.origin)], check=True, capture_output=True)
         subprocess.run(["git", "init", "-b", "main", str(self.repo)], check=True, capture_output=True)
+        _git(self.repo, "config", "user.name", "Test User")
+        _git(self.repo, "config", "user.email", "test@example.com")
         _git(self.repo, "remote", "add", "origin", str(self.origin))
 
         # Seed initial files mirroring flotilla layout

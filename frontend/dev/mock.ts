@@ -206,6 +206,7 @@ const extras = (
   manager_start_session: null as 'off' | 'ask' | 'on' | null,
   manager_edit_peers: null as 'off' | 'ask' | 'on' | null,
   manager_control_sessions: null as 'off' | 'ask' | 'on' | null,
+  manager_forget_sessions: null as 'off' | 'ask' | 'on' | null,
 });
 
 /**
@@ -3149,6 +3150,7 @@ const settings = {
   manager_start_session: 'off' as 'off' | 'ask' | 'on',
   manager_edit_peers: 'off' as 'off' | 'ask' | 'on',
   manager_control_sessions: 'off' as 'off' | 'ask' | 'on',
+  manager_forget_sessions: 'off' as 'off' | 'ask' | 'on',
 };
 
 const nativeAgentSettings: NativeAgentSettings = {
@@ -5241,6 +5243,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
         'manager_start_session',
         'manager_edit_peers',
         'manager_control_sessions',
+        'manager_forget_sessions',
       ] as const) {
         if (key in body) {
           const value = body[key];

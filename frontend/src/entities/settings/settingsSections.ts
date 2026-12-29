@@ -32,6 +32,7 @@ const managerKeywords = {
   manager_start_session: 'manager policy ask approve launch',
   manager_edit_peers: 'manager policy graph speaks with pair',
   manager_control_sessions: 'manager policy stop reload hibernate interrupt rename',
+  manager_forget_sessions: 'manager policy forget remove delete stopped session',
 };
 const searchItems: Record<SettingsSubsection, Record<string, SearchItem>> = {
   general: {
@@ -82,10 +83,13 @@ const searchItems: Record<SettingsSubsection, Record<string, SearchItem>> = {
       'permission prompts guardrails ask route escalate worker manager approval',
     ],
     native_spawn: ['Native subagent spawning', 'subagents allow ask off claude antigravity spawn'],
-    delegate_agy: ['Delegating subagents', 'delegate tool claude antigravity codex subagents'],
+    delegate_agy: [
+      'Delegating subagents',
+      'delegate tool claude antigravity codex opencode subagents',
+    ],
     delegate_defaults: [
       'Delegate',
-      'delegate models default codebase memory claude antigravity codex',
+      'delegate models default codebase memory claude antigravity codex opencode',
     ],
   },
   safety: {

@@ -40,6 +40,7 @@ from flotilla.infra.timing import seconds
 from flotilla.log import LogConflict, import_jsonl
 from flotilla.safety.auth import (
     OIDC_TX_COOKIE,
+    PUBLIC_PWA_PATHS,
     SESSION_COOKIE,
     AuthConfig,
     AuthConfigError,
@@ -245,6 +246,16 @@ def _render_logged_out_html() -> str:
 """,
         login=False,
     )
+
+
+def _public_pwa_file(dist: Path, path: str) -> Path | None:
+    """Return the resolved top-level PWA metadata/icon file under dist, or None."""
+    if path not in PUBLIC_PWA_PATHS:
+        return None
+    root = dist.resolve()
+    target = root / path.lstrip("/")
+    file = target.resolve()
+    return file if file == target and file.is_file() else None
 
 
 def _detail(message: str, status: int = 401) -> JSONResponse:
@@ -531,6 +542,11 @@ def create_app(
         path = request.url.path
         if is_public_auth_path(path, auth.mode) and (
             path != "/auth/logout" or cookie_mode or proxy_logout
+        ):
+            return await call_next(request)
+        if (
+            request.method in ("GET", "HEAD")
+            and _public_pwa_file(dist, path) is not None
         ):
             return await call_next(request)
         if _watch_hook(request):
@@ -886,6 +902,16 @@ def create_app(
         raise HTTPException(404)
 
     assets = dist / "assets"
+
+    for pwa_path in sorted(PUBLIC_PWA_PATHS):
+
+        @app.api_route(pwa_path, methods=["GET", "HEAD"], include_in_schema=False)
+        async def _serve_pwa_asset(request: Request) -> FileResponse:
+            """Serve an existing top-level PWA manifest or icon file without SPA fallback."""
+            file = _public_pwa_file(dist, request.url.path)
+            if file is None:
+                raise HTTPException(404)
+            return FileResponse(file, headers={"Cache-Control": "no-cache"})
 
     @app.get("/{path:path}", include_in_schema=False)
     async def frontend(path: str) -> FileResponse:
