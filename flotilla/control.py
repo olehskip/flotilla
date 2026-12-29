@@ -252,6 +252,9 @@ class SessionController:
         with acting(server, name, "reload") if restart else nullcontext():
             await self.request(op, **change, **options)
             _event(server, f"session_{key}", name=name, **change, **previous)
+            if restart:
+                async with server.lock:
+                    await server.poll()
         return change
 
 
