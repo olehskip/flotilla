@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - ci-benchmark-jan01
+  pull_request:
+
+jobs:
+  hygiene:
+    name: Documentation checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+      - run: uv sync
+      - run: uv run pytest tests/test_docs_and_screenshots.py
+
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run format:check
+          npm test
+          npm run build
+
+  vscode-ext:
+    name: VS Code extension checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - working-directory: frontend
+        run: npm ci
+      - working-directory: vscode-ext
+        run: |
+          npm run typecheck
+          npm test
+
+  pytest:
+    name: Python test suite (${{ matrix.shard }}/12)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    runs-on: ubuntu-latest
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install GNU screen
+        run: sudo apt-get update && sudo apt-get install -y screen
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Install Chromium for browser tests
+        run: npx --yes playwright@1.65.2 install --with-deps chromium
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+      - run: uv sync
+      - name: Run Python test suite
+        run: |
+          python3 scripts/ci_shards.py ${{ matrix.shard }} 12 > "$RUNNER_TEMP/modules.txt"
+          uv run pytest -n 4 --durations=50 @"$RUNNER_TEMP/modules.txt"

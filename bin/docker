@@ -1,0 +1,95 @@
+#!/bin/bash
+# flotilla's docker shim: adds the session's labels (flotilla.session, flotilla.id)
+# to `docker run` and `docker create` when they are missing, then execs the real
+# docker found later on PATH. Every other command passes through unchanged.
+
+# flotilla-docker-shim
+# The line above marks every copy of this shim: the search for the real docker
+# skips any candidate whose first lines hold it, so two copies on PATH (a
+# worktree's bin/ and ~/flotilla/bin/) never exec each other.
+# Builtins only: tests run it with a PATH that holds no coreutils.
+self=${BASH_SOURCE[0]}
+marker="# flotilla-docker-shim"
+
+# is_shim FILE: true when FILE is this script or any copy of the shim.
+is_shim() {
+    local line k=0
+    [ "$1" -ef "$self" ] && return 0
+    while [ "$k" -lt 10 ] && IFS= read -r -n 256 line; do
+        [ "$line" = "$marker" ] && return 0
+        k=$((k + 1))
+    done 2>/dev/null < "$1"
+    return 1
+}
+
+real=""
+IFS=: read -r -a dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+    c="${d:-.}/docker"
+    [ -f "$c" ] && [ -x "$c" ] || continue
+    is_shim "$c" && continue
+    real=$c
+    break
+done
+if [ -z "$real" ]; then
+    echo "flotilla: no docker found on PATH besides $self" >&2
+    exit 127
+fi
+
+# A shim already ran in this chain (the guard is inherited): add nothing more.
+if [ -n "${FLOTILLA_DOCKER_SHIM:-}" ]; then
+    exec "$real" "$@"
+fi
+export FLOTILLA_DOCKER_SHIM=1
+
+args=("$@")
+n=${#args[@]}
+
+# Skip the global options to find the command word.
+i=0
+while [ "$i" -lt "$n" ]; do
+    case ${args[i]} in
+        --config|--context|-c|--host|-H|--log-level|-l|--tlscacert|--tlscert|--tlskey)
+            i=$((i + 2)) ;;
+        -*) i=$((i + 1)) ;;
+        *) break ;;
+    esac
+done
+
+# Position right after the run/create word, or -1 when the command is neither.
+at=-1
+case ${args[i]:-} in
+    run|create) at=$((i + 1)) ;;
+    container)
+        case ${args[i + 1]:-} in
+            run|create) at=$((i + 2)) ;;
+        esac ;;
+esac
+[ "$at" -lt 0 ] && exec "$real" "$@"
+
+# has_label KEY: true when the command already sets a label with this key.
+has_label() {
+    local j v
+    for ((j = at; j < n; j++)); do
+        case ${args[j]} in
+            --label|-l) v=${args[j + 1]:-} ;;
+            --label=*) v=${args[j]#--label=} ;;
+            -l*) v=${args[j]#-l} ;;
+            *) continue ;;
+        esac
+        case $v in
+            "$1"|"$1"=*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+labels=()
+if [ -n "${FLOTILLA_NAME:-}" ] && ! has_label flotilla.session; then
+    labels+=(--label "flotilla.session=$FLOTILLA_NAME")
+fi
+if [ -n "${FLOTILLA_ID:-}" ] && ! has_label flotilla.id; then
+    labels+=(--label "flotilla.id=$FLOTILLA_ID")
+fi
+
+exec "$real" "${args[@]:0:at}" "${labels[@]}" "${args[@]:at}"

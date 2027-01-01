@@ -1,0 +1,244 @@
+#!/bin/bash
+# flotilla's ssh shim: when a session runs a command on a host matching
+# FLOTILLA_SSH_HOSTS (disabled when unset or empty), it puts one word before
+# the command that exports the
+# session's FLOTILLA_ID, FLOTILLA_NAME and FLOTILLA_HOME and defines a docker
+# function that labels `docker run` and `docker create`, so the remote processes
+# and containers show on the board. It also writes the host, user, port and
+# identity files and the session's known_hosts files to <home>/state/ssh-hosts/
+# for serve to poll, then execs the
+# real ssh found later on PATH. Logins, tunnels, git and file transfer pass
+# through unchanged. The command, the environment and keys are never written.
+
+# flotilla-ssh-shim
+# The line above marks every copy of this shim: the search for the real ssh
+# skips any candidate whose first lines hold it, so two copies on PATH (a
+# worktree's bin/ and ~/flotilla/bin/) never exec each other.
+# Builtins only: tests run it with a PATH that holds no coreutils.
+self=${BASH_SOURCE[0]}
+marker="# flotilla-ssh-shim"
+
+# is_shim FILE: true when FILE is this script or any copy of the shim.
+is_shim() {
+    local line k=0
+    [ "$1" -ef "$self" ] && return 0
+    while [ "$k" -lt 10 ] && IFS= read -r -n 256 line; do
+        [ "$line" = "$marker" ] && return 0
+        k=$((k + 1))
+    done 2>/dev/null < "$1"
+    return 1
+}
+
+real=""
+IFS=: read -r -a dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+    c="${d:-.}/ssh"
+    [ -f "$c" ] && [ -x "$c" ] || continue
+    is_shim "$c" && continue
+    real=$c
+    break
+done
+if [ -z "$real" ]; then
+    echo "flotilla: no ssh found on PATH besides $self" >&2
+    exit 127
+fi
+
+# A shim already ran in this chain (the guard is inherited): add nothing more.
+if [ -n "${FLOTILLA_SSH_SHIM:-}" ]; then
+    exec "$real" "$@"
+fi
+export FLOTILLA_SSH_SHIM=1
+
+# valid_name VALUE: true when VALUE is a non-empty [a-z0-9_-]+ word.
+valid_name() {
+    [ -n "$1" ] && [[ $1 != *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* ]]
+}
+
+valid_name "${FLOTILLA_ID:-}" && valid_name "${FLOTILLA_NAME:-}" || exec "$real" "$@"
+
+args=("$@")
+n=${#args[@]}
+value_opts=pioblFJLRDbcemOQSWwBEIP
+host="" user="" port="" only="" identities=() known="" known_set="" quoted="" notag="" ci=-1
+
+# take_option KEY VALUE: note an -o option; only the fields the record keeps and the session type count.
+take_option() {
+    local key=${1,,} value=$2
+    case $key in
+        user) [ -z "$user" ] && user=$value ;;
+        port) [ -z "$port" ] && port=$value ;;
+        identityfile) identities+=("$value") ;;
+        identitiesonly) [ -z "$only" ] && only=${value,,} ;;
+        userknownhostsfile)
+            # A quoted value with whitespace is one path ssh keeps whole: record none rather than split it.
+            [ -z "$known_set" ] && known_set=1 && known=$value
+            [ -n "$quoted" ] && [[ $value == *[[:space:]]* ]] && known="" ;;
+        sessiontype)
+            case ${value,,} in none|subsystem) notag=1 ;; esac ;;
+    esac
+}
+
+# split_option TEXT: split an -o argument into key and value as ssh does (`Key=value` or `Key value`).
+split_option() {
+    local text=$1 key value
+    text=${text#"${text%%[![:space:]]*}"}
+    key=${text%%[[:space:]=]*}
+    value=${text:${#key}}
+    value=${value#"${value%%[![:space:]]*}"}
+    value=${value#=}
+    value=${value#"${value%%[![:space:]]*}"}
+    value=${value%"${value##*[![:space:]]}"}
+    quoted=""
+    [[ $value == \"*\" ]] && value=${value:1:${#value}-2} && quoted=1
+    take_option "$key" "$value"
+}
+
+# take_value FLAG VALUE: note the value of an option that takes one.
+take_value() {
+    case $1 in
+        p) [ -z "$port" ] && port=$2 ;;
+        l) [ -z "$user" ] && user=$2 ;;
+        i) identities+=("$2") ;;
+        o) split_option "$2" ;;
+        W|O) notag=1 ;;
+    esac
+}
+
+# parse_options START: read the options from START on, as ssh's getopt does; prints nothing, sets `i` to the first non-option word.
+parse_options() {
+    local word flags k f
+    i=$1
+    ended=""
+    while [ "$i" -lt "$n" ]; do
+        word=${args[i]}
+        if [ "$word" = "--" ]; then
+            ended=1
+            i=$((i + 1))
+            return
+        fi
+        case $word in
+            -?*) ;;
+            *) return ;;
+        esac
+        flags=${word:1}
+        i=$((i + 1))
+        for ((k = 0; k < ${#flags}; k++)); do
+            f=${flags:k:1}
+            if [[ $value_opts == *"$f"* ]]; then
+                if [ $((k + 1)) -lt ${#flags} ]; then
+                    take_value "$f" "${flags:k+1}"
+                else
+                    take_value "$f" "${args[i]:-}"
+                    i=$((i + 1))
+                fi
+                break
+            fi
+            case $f in N|s|G|V) notag=1 ;; esac
+        done
+    done
+}
+
+# take_destination WORD: read the user, host and port of `[user@]host` or `ssh://[user@]host[:port]`.
+take_destination() {
+    local dest=$1 hostpart
+    if [[ ${dest,,} == ssh://* ]]; then
+        dest=${dest:6}
+        dest=${dest%/}
+        if [[ $dest == *@* ]]; then
+            [ -z "$user" ] && user=${dest%@*}
+            dest=${dest##*@}
+        fi
+        if [[ $dest == \[*\]* ]]; then
+            hostpart=${dest%%]*}
+            hostpart=${hostpart:1}
+            dest=${dest#*]}
+        else
+            hostpart=${dest%%:*}
+            dest=${dest:${#hostpart}}
+        fi
+        [[ $dest == :* ]] && [ -z "$port" ] && port=${dest:1}
+        host=$hostpart
+    else
+        if [[ $dest == *@* ]]; then
+            [ -z "$user" ] && user=${dest%@*}
+            dest=${dest##*@}
+        fi
+        host=$dest
+    fi
+    host=${host,,}
+}
+
+parse_options 0
+[ "$i" -lt "$n" ] || exec "$real" "$@"
+take_destination "${args[i]}"
+i=$((i + 1))
+[ -z "$ended" ] && parse_options "$i"
+ci=$i
+[ "$ci" -lt "$n" ] && [ -z "$notag" ] && [ "$user" != git ] || exec "$real" "$@"
+
+# The command ssh sends is its words joined by spaces; a blank one means a login shell.
+command_text="${args[*]:ci}"
+first=${command_text#"${command_text%%[![:space:]]*}"}
+[ -n "$first" ] || exec "$real" "$@"
+first=${first%%[[:space:]]*}
+case ${first##*/} in
+    rsync|scp|sftp-server|git-upload-pack|git-receive-pack|git-upload-archive) exec "$real" "$@" ;;
+esac
+
+if [ -n "${FLOTILLA_SSH_HOSTS:-}" ]; then
+    IFS=, read -r -a patterns <<< "$FLOTILLA_SSH_HOSTS"
+else
+    exec "$real" "$@"
+fi
+shopt -s nocasematch
+matched=""
+for p in "${patterns[@]}"; do
+    p=${p#"${p%%[![:space:]]*}"}
+    p=${p%"${p##*[![:space:]]}"}
+    [ -n "$p" ] && [[ $host == $p ]] && matched=1 && break
+done
+shopt -u nocasematch
+[ -n "$matched" ] || exec "$real" "$@"
+
+home=${FLOTILLA_HOME:-$HOME/flotilla}
+name=$FLOTILLA_NAME
+id=$FLOTILLA_ID
+quoted_home=${home//\'/\'\\\'\'}
+prefix="export FLOTILLA_ID=$id FLOTILLA_NAME=$name FLOTILLA_HOME='$quoted_home'; docker() { case \"\${1-}\" in run|create) _f=\$1; shift; command docker \"\$_f\" --label flotilla.session=$name --label flotilla.id=$id \"\$@\";; container) case \"\${2-}\" in run|create) _f=\$2; shift 2; command docker container \"\$_f\" --label flotilla.session=$name --label flotilla.id=$id \"\$@\";; *) command docker \"\$@\";; esac;; *) command docker \"\$@\";; esac; }; [ -n \"\${BASH_VERSION-}\" ] && export -f docker; :; "
+
+# Record the host for serve: only the connection fields, never the command or the environment.
+lines=("host=$host" "user=$user" "port=$port")
+for f in "${identities[@]}"; do
+    case $f in
+        "~") f=$HOME ;;
+        "~/"*) f=$HOME/${f:2} ;;
+    esac
+    [[ $f == /* ]] || f=$PWD/$f
+    lines+=("identity=$f")
+done
+# The known_hosts files ssh will use, as ssh reads them: space-separated, `~` expanded, relative to $PWD.
+# `none`, `~user/` forms, %-tokens and paths with control characters, quotes, backslashes or `$` are left out.
+# Split on spaces and tabs only, so a newline stays inside its path and that path is dropped below.
+IFS=$' \t' read -r -d '' -a known_files < <(printf '%s' "$known")
+for f in "${known_files[@]}"; do
+    [ "${f,,}" = none ] && continue
+    case $f in
+        "~") f=$HOME ;;
+        "~/"*) f=$HOME/${f:2} ;;
+        "~"*) continue ;;
+    esac
+    [[ $f == *[%\'\"\\\$[:cntrl:]]* ]] && continue
+    [[ $f == /* ]] || f=$PWD/$f
+    lines+=("known_hosts=$f")
+done
+printf -v now '%(%s)T' -1
+lines+=("identities_only=$only" "session=$id" "ts=$now" "end")
+folder=$home/state/ssh-hosts
+file="${user:--}@${host}_${port:--}"
+file=${file//[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.@_-]/_}
+record="${lines[*]}"
+if [[ $record != *[$'\n\r']* ]] && [ -d "$folder" ] && [ -w "$folder" ]; then
+    { (umask 077; printf '%s\n' "${lines[@]}" > "$folder/$file"); } 2>/dev/null
+fi
+
+exec "$real" "${args[@]:0:ci}" "$prefix" "${args[@]:ci}"

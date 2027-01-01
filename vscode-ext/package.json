@@ -1,0 +1,710 @@
+{
+  "name": "flotilla-vscode",
+  "displayName": "Flotilla",
+  "description": "VS Code Remote-SSH companion for Flotilla agent sessions",
+  "version": "0.1.1",
+  "license": "AGPL-3.0-only",
+  "publisher": "flotilla",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "scripts": {
+    "typecheck": "for d in ./node_modules ../frontend/node_modules \"$HOME/flotilla/frontend/node_modules\"; do if [ -x \"$d/.bin/tsc\" ]; then exec \"$d/.bin/tsc\" -p tsconfig.json --typeRoots \"$d/@types\" --noEmit; fi; done; echo 'tsc not found' >&2; exit 1",
+    "compile": "for d in ./node_modules ../frontend/node_modules \"$HOME/flotilla/frontend/node_modules\"; do if [ -x \"$d/.bin/tsc\" ]; then exec \"$d/.bin/tsc\" -p tsconfig.json --typeRoots \"$d/@types\"; fi; done; echo 'tsc not found' >&2; exit 1",
+    "test": "npm run compile && node --test out/test/*.test.js"
+  },
+  "contributes": {
+    "configuration": {
+      "title": "Flotilla",
+      "properties": {
+        "flotilla.home": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Path to flotilla home (overrides FLOTILLA_HOME, else ~/flotilla)."
+        },
+        "flotilla.boardUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8005",
+          "scope": "machine-overridable",
+          "description": "Base URL for Open in Flotilla links."
+        },
+        "flotilla.pollIntervalMs": {
+          "type": "number",
+          "default": 3000,
+          "minimum": 1000,
+          "description": "Board and questions poll interval in milliseconds (clamped to >= 1000)."
+        },
+        "flotilla.notifyQuestions": {
+          "type": "string",
+          "enum": [
+            "matched",
+            "all",
+            "off"
+          ],
+          "default": "matched",
+          "description": "Which sessions trigger one-shot notifications for unseen ask_user questions."
+        },
+        "flotilla.branchReview.diffMode": {
+          "type": "string",
+          "enum": [
+            "tips",
+            "mergeBase"
+          ],
+          "default": "tips",
+          "enumDescriptions": [
+            "Compare the current tips of the selected branches.",
+            "Compare changes since the branches split."
+          ],
+          "description": "Default Branch Review comparison. The title toggle remembers its choice in the workspace."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "flotilla.showMenu",
+        "title": "Show Session Menu",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.switchSession",
+        "title": "Switch / Pin Session",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.openInBrowser",
+        "title": "Open Session in Flotilla",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.refresh",
+        "title": "Refresh Status",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.sendSelection",
+        "title": "Send Selection to Session",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.addSelectionToReview",
+        "title": "Add Selection to Review",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.addResourceToReview",
+        "title": "Add to Review",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.sendDiagnostic",
+        "title": "Send Diagnostic to Session",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.addReviewComment",
+        "title": "Add Review Comment",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.editReviewComment",
+        "title": "Edit Review Comment",
+        "category": "Flotilla",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "flotilla.saveReviewComment",
+        "title": "Save Review Comment",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.cancelEditReviewComment",
+        "title": "Cancel Edit",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.deleteReviewComment",
+        "title": "Delete Review Comment",
+        "category": "Flotilla",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "flotilla.sendSingleReviewComment",
+        "title": "Send This Comment",
+        "category": "Flotilla",
+        "icon": "$(reply)"
+      },
+      {
+        "command": "flotilla.sendReviewComments",
+        "title": "Send All Review Comments to Flotilla",
+        "category": "Flotilla",
+        "icon": "$(send)"
+      },
+      {
+        "command": "flotilla.clearReviewComments",
+        "title": "Clear Review Comments",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.toggleReviewComments",
+        "title": "Hide / Show Review Comments",
+        "category": "Flotilla",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "flotilla.showReviewComments",
+        "title": "Show Review Comments",
+        "category": "Flotilla",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "flotilla.answerQuestion",
+        "title": "Answer Open Question",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.openAllBranchDiffs",
+        "title": "Open All Changes",
+        "category": "Flotilla",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "flotilla.pickReviewBase",
+        "title": "Pick Review Base Branch",
+        "category": "Flotilla",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "flotilla.refreshBranchReview",
+        "title": "Refresh Branch Review",
+        "category": "Flotilla",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "flotilla.openBranchDiff",
+        "title": "Open Branch Diff",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.diffBranches",
+        "title": "Diff Two Branches",
+        "category": "Flotilla",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "flotilla.pickReviewRepo",
+        "title": "Select Review Repository",
+        "category": "Flotilla",
+        "icon": "$(repo)"
+      },
+      {
+        "command": "flotilla.manageReviewComments",
+        "title": "Manage Review Comments",
+        "category": "Flotilla",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "flotilla.toggleReviewGrouping",
+        "title": "Toggle Folder Grouping",
+        "category": "Flotilla",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "flotilla.openSessionInNewWindow",
+        "title": "Open Session in New Window",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.nextWaiting",
+        "title": "Next Waiting",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.reloadBranchDiff",
+        "title": "Reload Branch Diff",
+        "category": "Flotilla",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "flotilla.toggleReviewDiffMode",
+        "title": "Toggle Branch Review Diff Mode",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.compareReviewSinceSplit",
+        "title": "Compare since split point",
+        "category": "Flotilla",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "flotilla.compareReviewTips",
+        "title": "Compare tips",
+        "category": "Flotilla",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "flotilla.openGitLabMr",
+        "title": "Open GitLab MR in Branch Review",
+        "category": "Flotilla",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "flotilla.openMrInGitLab",
+        "title": "Open in GitLab",
+        "category": "Flotilla",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "flotilla.finishReviewRound",
+        "title": "Finish Review Round",
+        "category": "Flotilla",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "flotilla.reviewNewChanges",
+        "title": "Review New Changes",
+        "category": "Flotilla",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "flotilla.showFullBranchReview",
+        "title": "Show Full Branch Diff",
+        "category": "Flotilla",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "flotilla.showReviewThreadFix",
+        "title": "Show Fix",
+        "category": "Flotilla",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "flotilla.markReviewThreadReady",
+        "title": "Mark Ready for Verification",
+        "category": "Flotilla",
+        "icon": "$(verified)"
+      },
+      {
+        "command": "flotilla.resolveReviewThread",
+        "title": "Resolve Review Thread",
+        "category": "Flotilla",
+        "icon": "$(check)"
+      },
+      {
+        "command": "flotilla.reopenReviewThread",
+        "title": "Reopen Review Thread",
+        "category": "Flotilla",
+        "icon": "$(issues)"
+      },
+      {
+        "command": "flotilla.dismissReviewThread",
+        "title": "Dismiss Review Thread",
+        "category": "Flotilla",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "flotilla.openReviewInboxItem",
+        "title": "Open Ready for Review Item",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.dismissReviewInboxItem",
+        "title": "Dismiss Review Inbox Item",
+        "category": "Flotilla",
+        "icon": "$(close)"
+      },
+      {
+        "command": "flotilla.refreshReviewInbox",
+        "title": "Refresh Ready for Review",
+        "category": "Flotilla",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "flotilla.openSessionFile",
+        "title": "Open Session File",
+        "category": "Flotilla"
+      },
+      {
+        "command": "flotilla.refreshSessionFiles",
+        "title": "Refresh Specs & Starred",
+        "category": "Flotilla",
+        "icon": "$(refresh)"
+      }
+    ],
+    "views": {
+      "scm": [
+        {
+          "id": "flotilla.reviewInbox",
+          "name": "Flotilla Ready for Review"
+        },
+        {
+          "id": "flotilla.branchReview",
+          "name": "Flotilla Branch Review"
+        },
+        {
+          "id": "flotilla.sessionFiles",
+          "name": "Flotilla Specs & Starred"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "flotilla.sendSelection",
+        "key": "ctrl+alt+f",
+        "mac": "cmd+alt+f",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "flotilla.addSelectionToReview",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "flotilla.nextWaiting",
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "flotilla.addReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.editReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.saveReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.cancelEditReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.deleteReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.sendSingleReviewComment",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.sendReviewComments",
+          "when": "flotilla.hasReviewComments"
+        },
+        {
+          "command": "flotilla.clearReviewComments",
+          "when": "flotilla.hasReviewComments"
+        },
+        {
+          "command": "flotilla.toggleReviewComments",
+          "when": "flotilla.hasReviewComments"
+        },
+        {
+          "command": "flotilla.showReviewComments",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.openBranchDiff",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.toggleReviewDiffMode",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.compareReviewSinceSplit",
+          "when": "flotilla.branchReviewDiffMode == tips"
+        },
+        {
+          "command": "flotilla.compareReviewTips",
+          "when": "flotilla.branchReviewDiffMode == mergeBase"
+        },
+        {
+          "command": "flotilla.openMrInGitLab",
+          "when": "flotilla.hasActiveMr"
+        },
+        {
+          "command": "flotilla.reviewNewChanges",
+          "when": "flotilla.hasReviewRound && !flotilla.reviewingNewChanges"
+        },
+        {
+          "command": "flotilla.showFullBranchReview",
+          "when": "flotilla.reviewingNewChanges"
+        },
+        {
+          "command": "flotilla.showReviewThreadFix",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.markReviewThreadReady",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.resolveReviewThread",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.reopenReviewThread",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.dismissReviewThread",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.openReviewInboxItem",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.dismissReviewInboxItem",
+          "when": "false"
+        },
+        {
+          "command": "flotilla.openSessionFile",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "flotilla.openAllBranchDiffs",
+          "when": "view == flotilla.branchReview",
+          "group": "navigation@1"
+        },
+        {
+          "command": "flotilla.diffBranches",
+          "when": "view == flotilla.branchReview",
+          "group": "navigation@2"
+        },
+        {
+          "command": "flotilla.compareReviewSinceSplit",
+          "when": "view == flotilla.branchReview && flotilla.branchReviewDiffMode == tips",
+          "group": "navigation@3"
+        },
+        {
+          "command": "flotilla.compareReviewTips",
+          "when": "view == flotilla.branchReview && flotilla.branchReviewDiffMode == mergeBase",
+          "group": "navigation@3"
+        },
+        {
+          "command": "flotilla.pickReviewRepo",
+          "when": "view == flotilla.branchReview",
+          "group": "navigation@4"
+        },
+        {
+          "command": "flotilla.pickReviewBase",
+          "when": "view == flotilla.branchReview",
+          "group": "navigation@5"
+        },
+        {
+          "command": "flotilla.refreshBranchReview",
+          "when": "view == flotilla.branchReview",
+          "group": "navigation@6"
+        },
+        {
+          "command": "flotilla.sendReviewComments",
+          "when": "view == flotilla.branchReview && flotilla.hasReviewComments",
+          "group": "navigation@7"
+        },
+        {
+          "command": "flotilla.manageReviewComments",
+          "when": "view == flotilla.branchReview",
+          "group": "navigation@8"
+        },
+        {
+          "command": "flotilla.toggleReviewGrouping",
+          "when": "view == flotilla.branchReview",
+          "group": "navigation@9"
+        },
+        {
+          "command": "flotilla.openGitLabMr",
+          "when": "view == flotilla.branchReview",
+          "group": "navigation@10"
+        },
+        {
+          "command": "flotilla.openMrInGitLab",
+          "when": "view == flotilla.branchReview && flotilla.hasActiveMr",
+          "group": "navigation@11"
+        },
+        {
+          "command": "flotilla.finishReviewRound",
+          "when": "view == flotilla.branchReview",
+          "group": "navigation@12"
+        },
+        {
+          "command": "flotilla.reviewNewChanges",
+          "when": "view == flotilla.branchReview && flotilla.hasReviewRound && !flotilla.reviewingNewChanges",
+          "group": "navigation@13"
+        },
+        {
+          "command": "flotilla.showFullBranchReview",
+          "when": "view == flotilla.branchReview && flotilla.reviewingNewChanges",
+          "group": "navigation@13"
+        },
+        {
+          "command": "flotilla.refreshReviewInbox",
+          "when": "view == flotilla.reviewInbox",
+          "group": "navigation@1"
+        },
+        {
+          "command": "flotilla.refreshSessionFiles",
+          "when": "view == flotilla.sessionFiles",
+          "group": "navigation@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "flotilla.addResourceToReview",
+          "when": "view == flotilla.branchReview && viewItem != reviewFolder",
+          "group": "flotilla@1"
+        },
+        {
+          "command": "flotilla.dismissReviewInboxItem",
+          "when": "view == flotilla.reviewInbox && viewItem == reviewInboxItem",
+          "group": "inline@1"
+        },
+        {
+          "command": "flotilla.addResourceToReview",
+          "when": "view == flotilla.sessionFiles && viewItem != sessionFileGroup",
+          "group": "flotilla@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "flotilla.addResourceToReview",
+          "group": "flotilla@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "flotilla.toggleReviewComments",
+          "when": "flotilla.hasReviewComments && !flotilla.reviewCommentsHidden",
+          "group": "navigation@1"
+        },
+        {
+          "command": "flotilla.showReviewComments",
+          "when": "flotilla.hasReviewComments && flotilla.reviewCommentsHidden",
+          "group": "navigation@1"
+        },
+        {
+          "command": "flotilla.sendReviewComments",
+          "when": "flotilla.hasReviewComments",
+          "group": "navigation@2"
+        },
+        {
+          "command": "flotilla.reloadBranchDiff",
+          "when": "isInDiffEditor || resourceScheme == flotilla-base || activeEditor == multiDiffEditor",
+          "group": "navigation@3"
+        },
+        {
+          "command": "flotilla.compareReviewSinceSplit",
+          "when": "(isInDiffEditor || resourceScheme == flotilla-base || activeEditor == multiDiffEditor) && flotilla.branchReviewDiffMode == tips",
+          "group": "navigation@4"
+        },
+        {
+          "command": "flotilla.compareReviewTips",
+          "when": "(isInDiffEditor || resourceScheme == flotilla-base || activeEditor == multiDiffEditor) && flotilla.branchReviewDiffMode == mergeBase",
+          "group": "navigation@4"
+        },
+        {
+          "command": "flotilla.openMrInGitLab",
+          "when": "(isInDiffEditor || resourceScheme == flotilla-base || activeEditor == multiDiffEditor) && flotilla.hasActiveMr",
+          "group": "navigation@5"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "flotilla.sendSelection",
+          "group": "flotilla@1"
+        },
+        {
+          "command": "flotilla.addSelectionToReview",
+          "group": "flotilla@2"
+        },
+        {
+          "command": "flotilla.sendDiagnostic",
+          "group": "flotilla@3"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "flotilla.showReviewThreadFix",
+          "when": "commentController == flotilla-review-threads",
+          "group": "inline@1"
+        },
+        {
+          "command": "flotilla.markReviewThreadReady",
+          "when": "commentController == flotilla-review-threads && commentThread != flotilla-thread-ready_for_verification",
+          "group": "inline@2"
+        },
+        {
+          "command": "flotilla.resolveReviewThread",
+          "when": "commentController == flotilla-review-threads",
+          "group": "inline@3"
+        },
+        {
+          "command": "flotilla.dismissReviewThread",
+          "when": "commentController == flotilla-review-threads",
+          "group": "inline@4"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "flotilla.addReviewComment",
+          "when": "commentController == flotilla-review",
+          "group": "inline@1"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "flotilla.sendSingleReviewComment",
+          "when": "commentController == flotilla-review",
+          "group": "inline@1"
+        },
+        {
+          "command": "flotilla.sendReviewComments",
+          "when": "commentController == flotilla-review",
+          "group": "inline@2"
+        },
+        {
+          "command": "flotilla.toggleReviewComments",
+          "when": "commentController == flotilla-review",
+          "group": "inline@3"
+        },
+        {
+          "command": "flotilla.editReviewComment",
+          "when": "commentController == flotilla-review",
+          "group": "inline@4"
+        },
+        {
+          "command": "flotilla.deleteReviewComment",
+          "when": "commentController == flotilla-review",
+          "group": "inline@5"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "flotilla.saveReviewComment",
+          "when": "commentController == flotilla-review",
+          "group": "inline@1"
+        },
+        {
+          "command": "flotilla.cancelEditReviewComment",
+          "when": "commentController == flotilla-review",
+          "group": "inline@2"
+        }
+      ]
+    }
+  }
+}
