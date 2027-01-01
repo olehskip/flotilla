@@ -198,6 +198,20 @@ async function tapAfterCollapse(page, control) {
   }
 }
 
+/** D14. Wait for the rendered dock to follow the resized visual viewport. */
+async function resizeWithBottomDock(page, height) {
+  await page.setViewportSize({ width: 390, height });
+  await page.waitForFunction((height) => {
+    const viewport = window.visualViewport;
+    const dock = document.querySelector('.flotilla-review-selection-bar');
+    return (
+      viewport.height === height &&
+      dock?.dataset.dock === 'bottom' &&
+      Math.abs(dock.getBoundingClientRect().bottom - viewport.offsetTop - viewport.height) < 10
+    );
+  }, height);
+}
+
 async function checkDock(page, base, isPlain) {
   await open(page, base, isPlain);
   if (!isPlain)
@@ -206,11 +220,9 @@ async function checkDock(page, base, isPlain) {
       .evaluate((heading) => heading.scrollIntoView());
   const upper = await selectVisible(page, 'upper', isPlain);
   await dock(page, 'bottom', upper);
-  await page.setViewportSize({ width: 390, height: 744 });
-  await page.waitForFunction(() => window.visualViewport.height === 744);
+  await resizeWithBottomDock(page, 744);
   await dock(page, 'bottom', upper);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForFunction(() => window.visualViewport.height === 844);
+  await resizeWithBottomDock(page, 844);
   const lower = await selectVisible(page, 'lower', isPlain);
   await dock(page, 'top', lower);
   await button(page, 'Dismiss selection comment').tap();

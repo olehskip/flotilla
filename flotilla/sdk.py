@@ -1167,7 +1167,7 @@ class RunnerLink(RunnerStatus):
             return
 
         def current_child():
-            """Validate the child and parent around the transcript await."""
+            """Validate the child and parent around each transcript await."""
             child, row = _session_entry(server.log.board, child_stable_id)
             parent = server.log.name_of(parent_id)
             if (
@@ -1184,8 +1184,17 @@ class RunnerLink(RunnerStatus):
                 return
             parent, child, row = current
             if row.get("driver") is not None or has_legacy_transcript(row):
+                # A poll already in flight may have captured the turn before idle.
+                pending = server.transcript_reads.get((child_stable_id, expected_sid))
+                if pending is not None:
+                    await asyncio.shield(pending)
+                    if not (current := current_child()):
+                        return
+                    parent, child, row = current
+                if server.transcript_reads_closed:
+                    return
                 await server.read_transcripts([child], scope="current")
-                if not (current := current_child()):
+                if server.transcript_reads_closed or not (current := current_child()):
                     return
                 parent, child, row = current
             transcripts = server.transcripts.get(expected_sid)

@@ -6,12 +6,13 @@ import pytest
 from test_phone_shake import FRONTEND, _has_chromium, _has_playwright
 
 
+@pytest.mark.browser
 @pytest.mark.xdist_group("phone-browser")
 @pytest.mark.skipif(not (_has_playwright() and _has_chromium()), reason="Playwright Chromium required")
-def test_tracked_runs_browser(tmp_path):
+def test_tracked_runs_browser():
     """D13–D16. Check log actions, confirmation and progress on Runs, Doing and SessionCards."""
     result = subprocess.run(
-        ["node", "e2e/tracked-runs.mjs", str(tmp_path / "vite")],
+        ["node", "e2e/tracked-runs.mjs"],
         check=False,
         cwd=FRONTEND,
         capture_output=True,

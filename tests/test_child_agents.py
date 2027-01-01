@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import uuid
+from contextlib import suppress
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,7 @@ from flotilla import sdk as sdk_mod
 from flotilla.drivers.antigravity import AntigravityDriver
 from flotilla.drivers.claude import peer_block as claude_peer_block
 from flotilla.drivers.codex import CodexDriver
+from flotilla.lifecycle.transcripts import SessionTranscripts
 from flotilla.log import EventLog, fold
 from flotilla.sdk import RunnerLink
 
@@ -762,3 +764,194 @@ def test_d12_notify_parent_e2e_true_vs_false(sdk, monkeypatch):
     assert sdk.wait_session("c_quiet", {"running": True, "status": "idle"}, timeout=20)
     quiet(1.0)
     assert _child_alerts(sdk, p1_sid, "c_quiet") == []
+
+
+@pytest.fixture
+def child_turn(tmp_path, monkeypatch):
+    """Hold the first parsed snapshot until the test releases its publication."""
+    server, _, home = _make_app(tmp_path, monkeypatch)
+    parent, _ = add_session(server, tmp_path, "p1")
+    t0 = "2026-12-12T10:00:00.000Z"
+    prompt = user_prompt(at(t0, 1), "Say hello")
+    owner, sid = add_session(server, tmp_path, "c1", transcript_records=[prompt])
+    child = server.log.board["sessions"]["c1"]
+    child.update(parent=parent, notify_parent=True)
+    path = home / "projects" / "x" / f"{sid}.jsonl"
+    captured, release = asyncio.Event(), asyncio.Event()
+    reads = []
+
+    async def refresh(key, session):
+        """Parse the real fixture file before blocking, then publish by conversation ID."""
+        try:
+            reads.append(key)
+            try:
+                snapshot = SessionTranscripts(home, key[1])
+                snapshot.update(server.config.harness)
+            finally:
+                captured.set()
+            if len(reads) == 1:
+                await release.wait()
+                if turn.fail:
+                    raise RuntimeError("read failed")
+            else:
+                assert release.is_set(), "concurrent transcript reads"
+            name = server.log.name_of(key[0])
+            if name is not None and key[1] in server.conversation_ids(name):
+                server.transcripts[key[1]] = snapshot
+        finally:
+            server.transcript_reads.pop(key)
+
+    def poll():
+        """Schedule an ordinary current poll."""
+        return asyncio.create_task(server.read_transcripts(["c1"], scope="current"))
+
+    async def start(*, overlap=True, complete=True, reply=True):
+        """Run the second caller to its first suspension before returning control."""
+        link = RunnerLink(server, sid)
+        link.task.cancel()
+        with suppress(asyncio.CancelledError):
+            await link.task
+        link.connected = True
+        link.set_busy(True, "model")
+        tasks = []
+        if overlap:
+            initial = poll()
+            tasks.append(initial)
+            capture = asyncio.create_task(captured.wait())
+            try:
+                await asyncio.wait((initial, capture), return_when=asyncio.FIRST_COMPLETED)
+                if initial.done():
+                    await initial
+                    assert captured.is_set(), "initial poll returned without capturing a snapshot"
+            finally:
+                capture.cancel()
+        if reply:
+            record = assistant(at(t0, 2), "a1", [text("ack: Say hello")], usage(1, 2, 0, 0))
+            with path.open("a") as stream:
+                stream.write(json.dumps(record) + "\n")
+        if complete:
+            before = set(server.tasks)
+            link.set_busy(False, "idle")
+            (notification,) = set(server.tasks) - before
+            tasks.append(notification)
+        else:
+            tasks.append(poll())
+        started = asyncio.Event()
+        asyncio.get_running_loop().call_soon(started.set)
+        await started.wait()
+        assert not tasks[-1].done()
+        return tasks
+
+    async def finish(**options):
+        """Release the first read and join all callers."""
+        tasks = await start(**options)
+        release.set()
+        return await asyncio.gather(*tasks)
+
+    def check_done(expected):
+        """Check the sole queued completion and its destination."""
+        (alert,) = server.pending_alerts
+        assert alert["text"] == expected
+        assert alert["to"] == parent
+        assert alert["kind"] == "child_agent"
+        assert alert["meta"] == {"from": "c1", "status": "done"}
+
+    monkeypatch.setattr(server, "refresh_conversation", refresh)
+    turn = SimpleNamespace(
+        server=server, child=child, path=path, prompt=prompt, t0=t0, reads=reads,
+        key=(owner, sid), release=release, fail=False, start=start, finish=finish, check_done=check_done,
+    )
+    try:
+        yield turn
+    finally:
+        server.log.db.close()
+
+
+def test_child_done_after_inflight_read(child_turn):
+    """D1. Read again after the stale poll and deliver the latest reply."""
+    asyncio.run(child_turn.finish())
+    child_turn.check_done("c1:\nack: Say hello")
+    assert child_turn.reads == [child_turn.key, child_turn.key]
+
+
+def test_child_done_without_inflight_read(child_turn):
+    """D2. Complete with a single read when no poll is outstanding."""
+    asyncio.run(child_turn.finish(overlap=False))
+    child_turn.check_done("c1:\nack: Say hello")
+    assert child_turn.reads == [child_turn.key]
+
+
+def test_child_current_polls_share_read(child_turn):
+    """D3. Share one read between ordinary current polls."""
+    assert asyncio.run(child_turn.finish(complete=False, reply=False)) == [None, None]
+    assert child_turn.reads == [child_turn.key]
+    assert child_turn.server.pending_alerts == []
+
+
+@pytest.mark.parametrize("change", ["session_id", "id", "notify_parent"])
+def test_child_done_rechecks_recipient(child_turn, change):
+    """D4/D5. Suppress stale notifications after conversation, owner or setting changes."""
+    turn = child_turn
+
+    async def run():
+        """Change the board while the notification is waiting."""
+        tasks = await turn.start()
+        if change == "id":
+            turn.server.log.board["sessions"]["c1"] = dict(turn.child, id=uuid.uuid4().hex)
+        elif change == "session_id":
+            turn.server.log.session_ids["c1"] = str(uuid.uuid4())
+        else:
+            turn.child["notify_parent"] = False
+        turn.release.set()
+        await asyncio.gather(*tasks)
+
+    asyncio.run(run())
+    assert turn.server.pending_alerts == []
+    if change == "id":
+        assert turn.reads == [turn.key]
+
+
+def test_child_done_cancellation_leaves_poll_running(child_turn):
+    """D6. Cancel only the notification while it shares the poll."""
+    turn = child_turn
+
+    async def run():
+        """Await cancellation before releasing the original poll."""
+        poll, notification = await turn.start()
+        notification.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await notification
+        turn.release.set()
+        assert await poll is None
+
+    asyncio.run(run())
+    assert turn.reads == [turn.key]
+    assert turn.server.pending_alerts == []
+
+
+def test_child_done_propagates_poll_failure(child_turn):
+    """D7. Propagate the original failure to both callers without retrying."""
+    turn = child_turn
+
+    async def run():
+        """Fail the shared read after both callers arrive."""
+        tasks = await turn.start()
+        turn.fail = True
+        turn.release.set()
+        for task in tasks:
+            with pytest.raises(RuntimeError, match="^read failed$"):
+                await task
+
+    asyncio.run(run())
+    assert turn.reads == [turn.key]
+    assert turn.server.pending_alerts == []
+
+
+def test_child_done_ignores_previous_reply(child_turn):
+    """D8. Fall back after the fresh read if only a previous turn has a reply."""
+    turn = child_turn
+    old = assistant(turn.t0, "old", [text("old")], usage(1, 2, 0, 0))
+    turn.path.write_text(json.dumps(old) + "\n" + json.dumps(turn.prompt) + "\n")
+    asyncio.run(turn.finish(reply=False))
+    turn.check_done("c1 finished its turn.")
+    assert turn.reads == [turn.key, turn.key]

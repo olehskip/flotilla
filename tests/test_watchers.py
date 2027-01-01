@@ -1104,15 +1104,10 @@ def test_d10_stable_file_requires_unchanged_size_and_mtime_across_observations(l
 
 WATCH_BROWSER = """
 import assert from 'node:assert/strict';
-import { createServer } from 'vite';
+import { startBrowserPreview } from './e2e/browser-preview.mjs';
 import { chromiumExecutable, loadPlaywright } from './e2e/phone-shake.mjs';
 
-process.env.FLOTILLA_MOCK = '1';
-const server = await createServer({
-  cacheDir: process.argv[1],
-  logLevel: 'error',
-  server: { host: '127.0.0.1', port: 0 },
-});
+const server = await startBrowserPreview();
 const { chromium } = await loadPlaywright();
 const browser = await chromium.launch({ executablePath: chromiumExecutable(), args: ['--no-sandbox'] });
 const row = {
@@ -1122,8 +1117,7 @@ const row = {
 };
 
 try {
-  await server.listen();
-  const base = server.resolvedUrls.local[0];
+  const base = server.base;
   const page = await browser.newPage({ viewport: { width: 1550, height: 950 } });
   page.setDefaultTimeout(7500);
   const legacyBoard = await (await page.request.get(base + 'api/board')).json();
@@ -1195,14 +1189,15 @@ try {
 """
 
 
-def test_d17_browser_cancel_refreshes_and_legacy_board_renders(tmp_path):
-    """Render the global and Doing views and verify the terminal cancel control."""
+@pytest.mark.browser
+def test_d17_browser_cancel_refreshes_and_legacy_board_renders():
+    """D13. Render the global and Doing views and verify the terminal cancel control."""
     from test_phone_shake import FRONTEND, _has_chromium, _has_playwright
 
     if not (_has_chromium() and _has_playwright()):
         pytest.skip("Playwright Chromium required")
     result = subprocess.run(
-        ["node", "--input-type=module", "-e", WATCH_BROWSER, str(tmp_path / "vite")],
+        ["node", "--input-type=module", "-e", WATCH_BROWSER],
         check=False,
         cwd=FRONTEND,
         capture_output=True,

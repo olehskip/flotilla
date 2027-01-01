@@ -1,14 +1,9 @@
 /* global getComputedStyle */
 import assert from 'node:assert/strict';
-import { createServer } from 'vite';
+import { startBrowserPreview } from './browser-preview.mjs';
 import { chromiumExecutable, loadPlaywright } from './phone-shake.mjs';
 
-process.env.FLOTILLA_MOCK = '1';
-const server = await createServer({
-  cacheDir: process.argv[2],
-  logLevel: 'error',
-  server: { host: '127.0.0.1', port: 0 },
-});
+const server = await startBrowserPreview();
 const started_ts = '2026-01-10T12:15:00.000Z';
 const identity = { started_ts, pid: 43210, pid_start: 87321 };
 const job = {
@@ -256,14 +251,11 @@ async function scenario(browser, base, surface) {
 }
 
 try {
-  await server.listen();
   const { chromium } = await loadPlaywright();
   const browser = await chromium.launch({ executablePath: chromiumExecutable() });
   try {
     const results = await Promise.allSettled(
-      ['runs', 'doing', 'cards'].map((surface) =>
-        scenario(browser, server.resolvedUrls.local[0], surface),
-      ),
+      ['runs', 'doing', 'cards'].map((surface) => scenario(browser, server.base, surface)),
     );
     assert.deepEqual(
       results.filter((r) => r.status === 'rejected').map((r) => r.reason.message),
