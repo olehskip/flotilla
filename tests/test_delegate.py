@@ -3699,3 +3699,106 @@ def test_d5_stale_delegate_end_deltas_preserved_and_fail_delegate_launch_recover
             assert d3["answer_head"] == "turn 1 finished"
     finally:
         server.log.db.close()
+
+
+def _launch_caller(tmp_path, monkeypatch):
+    """Create an isolated caller with a connected runner and no delegate metadata."""
+    server, _, _ = _make_app(tmp_path, monkeypatch)
+    (tmp_path / "caller").mkdir()
+    _, sid = add_session(server, tmp_path, "caller", context={})
+    return server, sid
+
+
+def _launch_ends(server):
+    """Return all terminal events in publication order."""
+    return [e for e in server.log.events if e["type"] == "delegate_end"]
+
+
+def test_reconcile_during_launch(tmp_path, monkeypatch):
+    """D1, D2, D4. Protect only the pending launch until acknowledgement."""
+    server, sid = _launch_caller(tmp_path, monkeypatch)
+
+    async def acknowledge(*args, **kwargs):
+        """Report an empty subscription before acknowledging each launch."""
+        sdk_mod.reconcile_delegates(server, sid, [])
+        return {"ok": True}
+
+    async def launch():
+        """Launch a delegate through the controlled runner."""
+        await control.start_delegate(server, "caller", prompt="inspect", call_runner=acknowledge)
+
+    asyncio.run(launch())
+    assert server.log.board["delegates"]["d1"]["status"] == "running"
+    assert _launch_ends(server) == []
+    asyncio.run(launch())
+    assert [(e["id"], e["status"]) for e in _launch_ends(server)] == [("d1", "stopped")]
+    assert server.log.board["delegates"]["d2"]["status"] == "running"
+    sdk_mod.take_delegate_end(
+        server, sid, {"type": "delegate_end", "id": "d2", "status": "done", "answer_head": "ok", "turn_seq": 1}
+    )
+    assert [(e["id"], e["status"], e.get("answer_head")) for e in _launch_ends(server)[1:]] == [
+        ("d2", "done", "ok")
+    ]
+
+
+def test_reconcile_after_serve_restart(tmp_path, monkeypatch):
+    """D2. Stop a running orphan once on a fresh serve."""
+    server, _, _ = _make_app(tmp_path, monkeypatch)
+    sid, _, _ = _running_delegates(server, tmp_path, monkeypatch, ["d1"])
+    fresh = type(server)(server.config)
+    sdk_mod.reconcile_delegates(fresh, sid, [])
+    sdk_mod.reconcile_delegates(fresh, sid, [])
+    assert [(e["id"], e["status"]) for e in _launch_ends(fresh)] == [("d1", "stopped")]
+
+
+def test_reconcile_after_launch_cancellation(tmp_path, monkeypatch):
+    """D4. Let the next empty snapshot stop an unacknowledged cancelled launch."""
+    server, sid = _launch_caller(tmp_path, monkeypatch)
+
+    async def cancel(*args, **kwargs):
+        """Cancel the start while its runner response is pending."""
+        asyncio.get_running_loop().call_soon(asyncio.current_task().cancel)
+        await asyncio.Future()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(control.start_delegate(server, "caller", prompt="inspect", call_runner=cancel))
+    assert _launch_ends(server) == []
+    sdk_mod.reconcile_delegates(server, sid, [])
+    assert [(e["id"], e["status"]) for e in _launch_ends(server)] == [("d1", "stopped")]
+
+
+@pytest.mark.parametrize("worktree, accepted", [(False, False), (True, False), (True, True)])
+def test_reconcile_before_launch_reply(tmp_path, monkeypatch, worktree, accepted):
+    """D3, D5. Keep the worktree on success and roll back on an explicit refusal."""
+    from test_ctl_new import git
+
+    server, sid = _launch_caller(tmp_path, monkeypatch)
+    repo = tmp_path / "caller"
+    if worktree:
+        git("init", "-q", "-b", "main", cwd=repo)
+        git("commit", "--allow-empty", "-m", "initial", cwd=repo)
+
+    async def reply(*args, **kwargs):
+        """Reconcile while the runner is handling the start request."""
+        sdk_mod.reconcile_delegates(server, sid, [])
+        if worktree:
+            assert server.log.board["delegates"]["d1"]["status"] == "running"
+        return {"ok": True} if accepted else {"ok": False, "error": "refused"}
+
+    launch = control.start_delegate(server, "caller", prompt="inspect", worktree=worktree, call_runner=reply)
+    if accepted:
+        asyncio.run(launch)
+        assert _launch_ends(server) == []
+        row = server.log.board["delegates"]["d1"]
+        assert row["status"] == "running"
+        assert Path(row["cwd"]) != repo
+        assert git("branch", "--show-current", cwd=row["cwd"]) == row["worktree"]["branch"]
+    else:
+        with pytest.raises(control.Refused, match="^refused$"):
+            asyncio.run(launch)
+        assert [(e["id"], e["status"], e["error"]) for e in _launch_ends(server)] == [("d1", "failed", "refused")]
+        if worktree:
+            assert git("branch", "--format=%(refname:short)", cwd=repo) == "main"
+            trees = git("worktree", "list", "--porcelain", cwd=repo).splitlines()
+            assert [line for line in trees if line.startswith("worktree ")] == [f"worktree {repo}"]
+            assert not list((server.config.home / "worktrees").glob("*"))

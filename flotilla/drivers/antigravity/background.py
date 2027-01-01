@@ -387,13 +387,26 @@ class _Background:
             if result.any_running:
                 return None
             self._ack_oob(result, clear_waiting=prev_waiting)
-            if (
-                prev_waiting
-                or result.finished_subagents
-                or any(idle for _, _, idle in result.pending_msgs)
-            ):
+            wake = prev_waiting or bool(result.finished_subagents)
+            explicit = False
+            for _, data, idle in result.pending_msgs:
+                if not idle:
+                    explicit = True
+                    continue
+                child = (
+                    data["content"]
+                    .removeprefix("Subagent ")
+                    .partition(" has gone idle")[0]
+                )
+                sig = result.unchanged.get(child)
+                if sig is None or self._wake.delegate_wakes.get(child) != sig:
+                    wake = True
+                    if sig is not None:
+                        self._wake.delegate_wakes[child] = sig
+            if wake:
+                self._wake.delegate_wakes.update(result.finished_subagents)
                 return SUBAGENT_WAKE_PROMPT
-            return OOB_WAKE_PROMPT if result.pending_msgs else None
+            return OOB_WAKE_PROMPT if explicit else None
         pending, running = result.pending_msgs, result.any_running
         should_wake = bool(pending or (self._wake.waiting and not running))
         # Give a parked provider one scan to wake itself before injecting a prompt.

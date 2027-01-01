@@ -1346,3 +1346,56 @@ def test_d10_board_runner_wakeup_chat_and_ordinary_input_false(ctl, trigger):
     assert not any(
         e.get("type") == "ordinary_input" and e.get("session_id") == sid for e in ctl.events()
     )
+
+
+@pytest.mark.parametrize("notice", ["late", "together", "startup", "unrelated"])
+def test_delegate_idle_notice_after_completion(agy_env, notice):
+    """D7, D8, D11. Coalesce only a matching notice for a completion that already woke the delegate."""
+    from test_agy_midturn_queue import _make_delegate_client
+
+    from flotilla.drivers.antigravity.subagents import _scan_oob_wakeups_sync, _snapshot_startup_sync
+
+    env, home = agy_env
+    sid = "parent"
+    driver, _, _ = _make_delegate_client(env, acp_session_id=sid)
+    messages, pending, children, _ = _brain_dirs(home, sid)
+    db = _conv_db_path(home, "sub-1")
+
+    def scan():
+        """Apply one snapshot before publishing any more input."""
+        return driver._apply_oob_scan(_scan_oob_wakeups_sync(home, sid, driver._wake.snapshot()))
+
+    def idle(child):
+        """Publish the automatic high-priority system notice."""
+        _write_message(messages, pending, f"idle-{child}", content=f"Subagent {child} has gone idle and finished.")
+
+    _write_subagent(children, "sub-1")
+    if notice == "startup":
+        _set_db_steps(db, [(1, 3)])
+        driver._wake = _snapshot_startup_sync(home, sid)
+        idle("sub-1")
+        assert scan() == EXPECTED_SUBAGENT_WAKE_PROMPT
+        assert scan() is None
+        return
+
+    _set_db_steps(db, [(1, 1)])
+    assert scan() is None
+    _set_db_steps(db, [(1, 3)])
+    if notice == "together":
+        idle("sub-1")
+    assert scan() == EXPECTED_SUBAGENT_WAKE_PROMPT
+    if notice == "late":
+        idle("sub-1")
+    if notice == "unrelated":
+        idle("sub-10")
+        assert scan() == EXPECTED_SUBAGENT_WAKE_PROMPT
+        assert scan() is None
+        _write_message(messages, pending, "result", sender="sub-1", content="result")
+        assert scan() == EXPECTED_OOB_WAKE_PROMPT
+        assert scan() is None
+        _set_db_steps(db, [(1, 3), (2, 1)])
+        assert scan() is None
+        _set_db_steps(db, [(1, 3), (2, 3)])
+        assert scan() == EXPECTED_SUBAGENT_WAKE_PROMPT
+    assert scan() is None
+    assert scan() is None

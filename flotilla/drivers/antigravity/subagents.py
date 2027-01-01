@@ -292,7 +292,7 @@ def _subagent_rows(sub_dir, conv_dir, names):
         yield sub_id, data, sig
 
 
-def _pending_subagents(sub_dir, conv_dir, state, removed, blocked):
+def _pending_subagents(sub_dir, conv_dir, state, removed, blocked, unchanged=None):
     """Filter unchanged children and count unreadable work for both reload and wakeup scans."""
     previous, woken = state.previous, state.woken
     try:
@@ -318,6 +318,8 @@ def _pending_subagents(sub_dir, conv_dir, state, removed, blocked):
             if sub_id in woken and (sig is None or sig == woken[sub_id]):
                 if not _is_finished_sig(sig):
                     blocked.append(sub_id)
+                elif unchanged is not None:
+                    unchanged[sub_id] = sig
                 continue
         yield sub_id, data, sig
 
@@ -329,6 +331,7 @@ class _WakeState:
     messages: set[str] = field(default_factory=set)
     delivered: set[str] = field(default_factory=set)
     woken: dict[str, _DbSig] = field(default_factory=dict)
+    delegate_wakes: dict[str, _DbSig] = field(default_factory=dict)
     previous: dict[str, _DbSig | None] = field(default_factory=dict)
     waiting: dict[str, _DbSig | None] = field(default_factory=dict)
 
@@ -336,6 +339,7 @@ class _WakeState:
         """Isolate a worker scan from updates made while its thread runs."""
         state = _WakeState(previous=self.previous.copy(), woken=self.woken.copy())
         if messages:
+            state.delegate_wakes = self.delegate_wakes.copy()
             state.messages = self.messages.copy()
             state.delivered = self.delivered.copy()
             state.waiting = self.waiting.copy()
@@ -407,6 +411,7 @@ class _OobScanResult:
     state: _WakeState
     pop_preexisting: set[str] = field(default_factory=set)
     delivered_children: set[str] = field(default_factory=set)
+    unchanged: dict[str, _DbSig] = field(default_factory=dict)
     finished_subagents: dict[str, _DbSig] = field(default_factory=dict)
     pending_msgs: list[tuple[str, dict, bool]] = field(default_factory=list)
     running_sub_ids: set[str] = field(default_factory=set)
@@ -564,7 +569,12 @@ def _scan_oob_wakeups_sync(
     result = _OobScanResult(state)
     waiting, state.waiting = state.waiting, {}
     for sub_id, data, sig in _pending_subagents(
-        sub_dir, conv_dir, state, result.pop_preexisting, result.blocked
+        sub_dir,
+        conv_dir,
+        state,
+        result.pop_preexisting,
+        result.blocked,
+        result.unchanged,
     ):
         if data is None:
             result.corrupt_sub_ids.add(sub_id)

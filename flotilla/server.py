@@ -455,6 +455,7 @@ class Server:
         # async child-runner reaper tasks cancelled cleanly on serve shutdown without signaling runners
         self.reaper_tasks: set[asyncio.Task] = set()
         self.manager_action_tasks: dict[str, asyncio.Task] = {}
+        self.pending_delegate_launches: set[str] = set()
         self.delegate_waiters: dict[str, asyncio.Event] = {}
         self.delegate_turn_seqs: dict[str, int] = {}
         self.delegate_stale_deltas: dict[str, dict] = {}

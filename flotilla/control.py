@@ -3025,6 +3025,7 @@ async def start_delegate(
 
     send_to_runner = runner_call if call_runner is None else call_runner
     worktree_env = worktrees.environment(launch_worktree)
+    server.pending_delegate_launches.add(run_id)
     try:
         try:
             reply = await send_to_runner(
@@ -3073,6 +3074,8 @@ async def start_delegate(
                 if server.pending_delegate_worktrees.pop(run_id, None) is not None:
                     server.log.append(worktrees.created(managed))
         raise
+    finally:
+        server.pending_delegate_launches.remove(run_id)
     row = server.log.board["delegates"][run_id]
     result = _delegate_subagent_row(server, row, None, {run_id})
     if managed:

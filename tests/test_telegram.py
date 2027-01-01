@@ -1554,9 +1554,19 @@ def test_usage_and_help_and_unknown_command(shared_tg):
 
 
 def test_commands_change_nothing(tg):
-    """TG7: none of the commands changes anything: the event log and state/telegram.json are the same after all."""
+    """D10, TG7: none of the commands changes anything: the event log and state/telegram.json are the same after all."""
     start_linked(tg)
     a, _ = new_idle(tg)
+
+    def startup_recorded():
+        """Check the persisted startup events for this session."""
+        events = [e for e in tg.events() if e.get("name") == a]
+        idle = any(e["type"] == "session_state" and e.get("running") and e.get("status") == "idle" for e in events)
+        return idle and any(
+            e["type"] == "harness" and e["state"] == "current" for e in events
+        )
+
+    assert wait_for(startup_recorded, TG_WAIT)
     tg_quiet()
     before_log, before_state = tg.export(), (tg.state / "telegram.json").read_text()
     for cmd in ("/status", "/sessions", f"/s {a}", "/alerts", "/questions", "/messages", "/usage", "/help"):

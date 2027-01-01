@@ -1832,6 +1832,8 @@ def reconcile_delegates(
         if source is not None and not source.get("running", False):
             event = delegate_summary(run_id, source, answer or "")
         elif info is None and meta is None:
+            if run_id in server.pending_delegate_launches:
+                continue
             event = {"id": run_id, "status": "stopped"}
             if answer:
                 event["answer"] = answer
